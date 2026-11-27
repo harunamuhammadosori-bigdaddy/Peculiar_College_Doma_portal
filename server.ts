@@ -286,8 +286,7 @@ async function startServer() {
   const passwordResetOtps = new Map<string, PasswordResetOtp>();
 
   // 2. Authentication routes
-  app.post('/api/auth/login', (req, res) => {
-    fs.writeFileSync('/tmp/reached-login.log', 'reached!');
+  app.post('/api/auth/login', loginRateLimit, (req, res) => {
     const rawIdentifier = (req.body.identifier || req.body.email || '').trim();
     const password = typeof req.body.password === 'string' ? req.body.password : '';
     if (!rawIdentifier || !password) {
@@ -357,9 +356,7 @@ async function startServer() {
       return res.status(403).json({ error: restrictedMessage });
     }
 
-    const passOk = user ? verifyAccountPassword(user, password, allowDemoCredentials) : false;
-    if (!user || !passOk) {
-      fs.writeFileSync('/tmp/login-debug.log', JSON.stringify({ hasUser: !!user, email: user?.email, userPass: user?.password, isDemo: user?.isDemo, passOk, allowDemoCredentials, inputPass: password, compareDirect: user?.password ? bcrypt.compareSync(password, user.password) : false }, null, 2));
+    if (!user || !verifyAccountPassword(user, password, allowDemoCredentials)) {
       const errorMessage =
         user?.role === 'STUDENT'
           ? 'Invalid credentials. (Note: Student default password is your registered parent phone number).'
