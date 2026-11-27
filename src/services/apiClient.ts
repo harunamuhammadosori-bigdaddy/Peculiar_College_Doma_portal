@@ -77,6 +77,16 @@ function setStorageItem<T>(key: string, value: T): void {
   }
 }
 
+const API_BASE_URL =
+  typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_API_BASE_URL
+    ? String((import.meta as any).env.VITE_API_BASE_URL).trim().replace(/\/+$/, '')
+    : '';
+
+export function apiUrl(path: string): string {
+  if (!path.startsWith('/')) return API_BASE_URL ? `${API_BASE_URL}/${path}` : `/${path}`;
+  return API_BASE_URL ? `${API_BASE_URL}${path}` : path;
+}
+
 /**
  * Safely parse JSON from a fetch Response without throwing unexpected end of JSON errors.
  */
@@ -316,7 +326,7 @@ export const ApiClient = {
 
     // Try backend first
     try {
-      const res = await fetch('/api/auth/login', {
+      const res = await fetch(apiUrl('/api/auth/login'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ identifier: cleanId, email: cleanId, password: cleanPassword }),
@@ -326,9 +336,11 @@ export const ApiClient = {
       if (parsed.ok && parsed.data?.token && parsed.data?.user) {
         return { user: parsed.data.user, token: parsed.data.token };
       }
-      // If server returned a genuine 401 or 403 with an error message, respect it immediately
-      if ((res.status === 401 || res.status === 403) && parsed.data?.error) {
+      if (!parsed.ok && parsed.data?.error) {
         throw new Error(parsed.data.error);
+      }
+      if (res.status >= 500) {
+        throw new Error(parsed.error || 'Authentication server is currently unavailable.');
       }
     } catch (netErr: any) {
       if (netErr.message && !netErr.message.includes('JSON') && !netErr.message.includes('Failed to fetch') && !netErr.message.includes('404')) {
@@ -442,7 +454,7 @@ export const ApiClient = {
     if (!cleanId) throw new Error('Please enter your school email or student admission number');
 
     try {
-      const res = await fetch('/api/auth/forgot-password/request-otp', {
+      const res = await fetch(apiUrl('/api/auth/forgot-password/request-otp'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ identifier: cleanId }),
@@ -532,7 +544,7 @@ export const ApiClient = {
     }
 
     try {
-      const res = await fetch('/api/auth/forgot-password/verify-otp', {
+      const res = await fetch(apiUrl('/api/auth/forgot-password/verify-otp'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ identifier: cleanId, otp: cleanOtp, newPassword: cleanPass }),
@@ -591,7 +603,7 @@ export const ApiClient = {
    */
   async submitAdmission(formData: any): Promise<{ applicationId: string; application: AdmissionApplication }> {
     try {
-      const res = await fetch('/api/admissions', {
+      const res = await fetch(apiUrl('/api/admissions'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(formData),
@@ -605,8 +617,13 @@ export const ApiClient = {
         setStorageItem(STORAGE_KEYS.ADMISSIONS, [app, ...current.filter((a) => a.id !== app.id)]);
         return { applicationId: app.id, application: app };
       }
-    } catch {
-      // Proceed to client fallback
+      if (!parsed.ok && parsed.data?.error) {
+        throw new Error(parsed.data.error);
+      }
+    } catch (netErr: any) {
+      if (netErr?.message && !netErr.message.includes('JSON') && !netErr.message.includes('Failed to fetch') && !netErr.message.includes('404')) {
+        throw netErr;
+      }
     }
 
     // Client fallback
@@ -654,12 +671,12 @@ export const ApiClient = {
 
     // Try server first
     try {
-      const res = await fetch(`/api/admissions?query=${encodeURIComponent(cleanQuery)}`);
+      const res = await fetch(apiUrl(`/api/admissions?query=${encodeURIComponent(cleanQuery)}`));
       const parsed = await parseResponseSafely(res);
       if (parsed.ok && parsed.data?.application) {
         return parsed.data.application;
       }
-      if (res.status === 404 && parsed.data?.error) {
+      if (!parsed.ok && parsed.data?.error) {
         throw new Error(parsed.data.error);
       }
     } catch (netErr: any) {
@@ -695,7 +712,7 @@ export const ApiClient = {
    */
   async submitContact(formData: any): Promise<{ success: boolean; message: string }> {
     try {
-      const res = await fetch('/api/contact', {
+      const res = await fetch(apiUrl('/api/contact'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(formData),
@@ -704,8 +721,13 @@ export const ApiClient = {
       if (parsed.ok) {
         return { success: true, message: 'Message sent successfully!' };
       }
-    } catch {
-      // Fallback
+      if (parsed.data?.error) {
+        throw new Error(parsed.data.error);
+      }
+    } catch (netErr: any) {
+      if (netErr?.message && !netErr.message.includes('JSON') && !netErr.message.includes('Failed to fetch') && !netErr.message.includes('404')) {
+        throw netErr;
+      }
     }
 
     const messages = getStorageItem<any[]>(STORAGE_KEYS.CONTACT, []);

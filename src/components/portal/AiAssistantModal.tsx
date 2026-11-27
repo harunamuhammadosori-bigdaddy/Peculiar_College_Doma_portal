@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Sparkles, X, Copy, Check, Send, Bot, RefreshCw } from 'lucide-react';
+import { apiUrl } from '../../services/apiClient';
 
 interface AiAssistantModalProps {
   isOpen: boolean;
@@ -27,7 +28,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({ isOpen, onCl
     setGeneratedContent(null);
 
     try {
-      const res = await fetch('/api/ai/draft', {
+      const res = await fetch(apiUrl('/api/ai/draft'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

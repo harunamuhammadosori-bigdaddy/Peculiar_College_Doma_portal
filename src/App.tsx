@@ -21,7 +21,7 @@ import {
   INITIAL_AUDIT_LOGS,
 } from './data/mockData';
 import { INITIAL_GALLERY_MEDIA } from './data/mediaData';
-import { ApiClient } from './services/apiClient';
+import { ApiClient, apiUrl } from './services/apiClient';
 
 // Layout Components
 import { Navbar } from './components/Navbar';
@@ -120,12 +120,12 @@ export default function App() {
 
       // News & Gallery with optional auth header for admin full-visibility
       const authHeaderOpt = authToken ? { Authorization: `Bearer ${authToken}` } : undefined;
-      fetch('/api/news', authHeaderOpt ? { headers: authHeaderOpt } : undefined)
+      fetch(apiUrl('/api/news'), authHeaderOpt ? { headers: authHeaderOpt } : undefined)
         .then((res) => (res.ok && res.headers.get('content-type')?.includes('application/json') ? res.json() : null))
         .then((data) => data && setNews(data.news || (Array.isArray(data) ? data : [])))
         .catch(() => {});
 
-      fetch('/api/gallery', authHeaderOpt ? { headers: authHeaderOpt } : undefined)
+      fetch(apiUrl('/api/gallery'), authHeaderOpt ? { headers: authHeaderOpt } : undefined)
         .then((res) => (res.ok && res.headers.get('content-type')?.includes('application/json') ? res.json() : null))
         .then((data) => data && setGallery(data.gallery || (Array.isArray(data) ? data : [])))
         .catch(() => {});
@@ -138,27 +138,27 @@ export default function App() {
 
         // Admissions
         if (isAdminPrivilegedRole || currentUser?.role === 'APPLICANT') {
-          fetch('/api/admissions', { headers: authHeaders })
+          fetch(apiUrl('/api/admissions'), { headers: authHeaders })
             .then((res) => (res.ok && res.headers.get('content-type')?.includes('application/json') ? res.json() : null))
             .then((data) => data && setAdmissions(data.admissions || []))
             .catch(() => {});
         }
 
         // Students
-        fetch('/api/students', { headers: authHeaders })
+        fetch(apiUrl('/api/students'), { headers: authHeaders })
           .then((res) => (res.ok && res.headers.get('content-type')?.includes('application/json') ? res.json() : null))
           .then((data) => data && setStudents(data.students || []))
           .catch(() => {});
 
         // Results
-        fetch('/api/results', { headers: authHeaders })
+        fetch(apiUrl('/api/results'), { headers: authHeaders })
           .then((res) => (res.ok ? res.json() : null))
           .then((data) => data && setResults(data.results || []))
           .catch(() => {});
 
         // Fees
         if (canViewFinance) {
-          fetch('/api/fees', { headers: authHeaders })
+          fetch(apiUrl('/api/fees'), { headers: authHeaders })
             .then((res) => (res.ok ? res.json() : null))
             .then((data) => data && setFees(data.fees || []))
             .catch(() => {});
@@ -166,12 +166,12 @@ export default function App() {
 
         // Contact messages / audit logs are restricted to admin-level roles
         if (isAdminPrivilegedRole) {
-          fetch('/api/contact/messages', { headers: authHeaders })
+          fetch(apiUrl('/api/contact/messages'), { headers: authHeaders })
             .then((res) => (res.ok ? res.json() : null))
             .then((data) => data && setContactMessages(data.messages || []))
             .catch(() => {});
 
-          fetch('/api/audit-logs', { headers: authHeaders })
+          fetch(apiUrl('/api/audit-logs'), { headers: authHeaders })
             .then((res) => (res.ok ? res.json() : null))
             .then((data) => data && setAuditLogs(data.auditLogs || []))
             .catch(() => {});

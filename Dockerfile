@@ -33,7 +33,6 @@ RUN npm ci --only=production && npm cache clean --force
 # Copy compiled bundles and static assets from builder stage
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/public ./public
-COPY --from=builder /app/.data-store.json ./.data-store.json
 
 # Ensure non-root node user owns application directory
 RUN chown -R node:node /app

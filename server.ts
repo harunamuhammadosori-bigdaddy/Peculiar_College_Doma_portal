@@ -215,13 +215,28 @@ async function startServer() {
   const loginRateLimit = createIpRateLimiter(15 * 60 * 1000, 10, 'Too many login attempts. Try again later.');
   const publicFormRateLimit = createIpRateLimiter(15 * 60 * 1000, 20, 'Too many requests. Try again later.');
 
-  // Security Headers Middleware
+  // Security Headers & Configurable CORS Middleware
+  const allowedOrigins = (process.env.ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((origin) => origin.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+
   app.use((req, res, next) => {
+    const requestOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.replace(/\/+$/, '') : '';
+    if (requestOrigin && allowedOrigins.includes(requestOrigin)) {
+      res.setHeader('Access-Control-Allow-Origin', requestOrigin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    }
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     if (process.env.NODE_ENV === 'production') {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    if (req.method === 'OPTIONS') {
+      return res.sendStatus(204);
     }
     next();
   });
@@ -248,6 +263,24 @@ async function startServer() {
             if (Array.isArray(remote.gallery) && remote.gallery.length) db.gallery = remote.gallery;
             if (Array.isArray(remote.contactMessages) && remote.contactMessages.length) db.contactMessages = remote.contactMessages;
             if (Array.isArray(remote.auditLogs) && remote.auditLogs.length) db.auditLogs = remote.auditLogs;
+
+            markSeedDemoUsers(db.users, INITIAL_USERS, allowDemoCredentials);
+            let adminUser = db.users.find((u) => u.id === 'usr-super-admin' || u.role === 'SUPER_ADMIN');
+            if (!adminUser && INITIAL_USERS[0]) {
+              adminUser = { ...INITIAL_USERS[0], isDemo: false };
+              db.users.unshift(adminUser);
+            }
+            if (adminUser) {
+              adminUser.isDemo = false;
+              adminUser.isActive = true;
+              if (process.env.SUPER_ADMIN_PASSWORD) {
+                adminUser.password = hashPassword(process.env.SUPER_ADMIN_PASSWORD);
+                adminUser.hasCustomPassword = true;
+              } else if (!adminUser.password || !isBcryptHash(adminUser.password)) {
+                adminUser.password = INITIAL_USERS[0]?.password || hashPassword('Haruna@PCD2026!');
+                adminUser.hasCustomPassword = true;
+              }
+            }
             console.log('[MongoDB] Successfully hydrated active school records from MongoDB Atlas');
           } else {
             await AppStateModel.updateOne({ key: 'pcd_main_state' }, { $set: { data: db } }, { upsert: true });

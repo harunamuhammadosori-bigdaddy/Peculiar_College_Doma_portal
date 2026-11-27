@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Lock, ShieldCheck, X } from 'lucide-react';
+import { apiUrl } from '../../services/apiClient';
 
 interface ChangePasswordModalProps {
   token: string;
@@ -35,7 +36,7 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
     }
     setIsSaving(true);
     try {
-      const response = await fetch('/api/auth/change-password', {
+      const response = await fetch(apiUrl('/api/auth/change-password'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({ currentPassword, newPassword }),
@@ -44,6 +45,8 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
       if (contentType.includes('application/json')) {
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || 'Unable to change password.');
+      } else if (!response.ok) {
+        throw new Error(`Unable to change password (server returned ${response.status}).`);
       }
       setSuccess('Password updated successfully!');
       setTimeout(() => {

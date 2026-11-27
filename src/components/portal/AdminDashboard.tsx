@@ -33,7 +33,7 @@ import {
   Calendar,
   Filter,
 } from 'lucide-react';
-import { ApiClient, parseResponseSafely } from '../../services/apiClient';
+import { ApiClient, apiUrl, parseResponseSafely } from '../../services/apiClient';
 import { DeviceImageUploader } from '../common/DeviceImageUploader';
 
 interface AdminDashboardProps {
@@ -322,7 +322,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     };
 
     try {
-      const res = await fetch('/api/results', {
+      const res = await fetch(apiUrl('/api/results'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -345,7 +345,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   // Handlers
   const handleUpdateAdmissionStatus = async (id: string) => {
     try {
-      const res = await fetch(`/api/admissions/${id}/status`, {
+      const res = await fetch(apiUrl(`/api/admissions/${id}/status`), {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
@@ -371,7 +371,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     e.preventDefault();
     setStudentFormError('');
     try {
-      const res = await fetch(editingStudent ? `/api/students/${editingStudent.id}` : '/api/students', {
+      const res = await fetch(apiUrl(editingStudent ? `/api/students/${editingStudent.id}` : '/api/students'), {
         method: editingStudent ? 'PATCH' : 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -465,7 +465,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       student.status = newStatus;
       ApiClient.updateStudentStatus(student.id, newStatus);
 
-      const response = await fetch(`/api/students/${student.id}/status`, {
+      const response = await fetch(apiUrl(`/api/students/${student.id}/status`), {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({ status: newStatus }),
@@ -493,15 +493,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setIsLoadingAccounts(true);
     setAccountsError('');
     try {
-      const response = await fetch('/api/users', { headers: { Authorization: `Bearer ${token}` } });
+      const response = await fetch(apiUrl('/api/users'), { headers: { Authorization: `Bearer ${token}` } });
       const parsed = await parseResponseSafely(response);
       if (parsed.ok && parsed.data?.accounts) {
         setAccounts(parsed.data.accounts);
       } else {
-        setAccounts(ApiClient.getUsers());
+        setAccountsError(parsed.data?.error || parsed.error || 'Unable to load user accounts from server.');
       }
     } catch {
-      setAccounts(ApiClient.getUsers());
+      setAccountsError('Unable to reach server to load user accounts.');
     } finally {
       setIsLoadingAccounts(false);
     }
@@ -511,18 +511,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     event.preventDefault();
     setAccountsError('');
     try {
-      const response = await fetch('/api/users', {
+      const response = await fetch(apiUrl('/api/users'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify(newAccountData),
       });
       const parsed = await parseResponseSafely(response);
-      setShowNewAccountModal(false);
-      if (parsed.ok && parsed.data?.account) {
-        setTemporaryAccountCredentials({ email: parsed.data.account.email, password: parsed.data.temporaryPassword });
-      } else {
-        setTemporaryAccountCredentials({ email: newAccountData.email, password: 'Peculiar@2026' });
+      if (!parsed.ok || !parsed.data?.account) {
+        setAccountsError(parsed.data?.error || parsed.error || 'Unable to create account on server.');
+        return;
       }
+      setShowNewAccountModal(false);
+      setTemporaryAccountCredentials({
+        email: parsed.data.account.email,
+        password: parsed.data.temporaryPassword,
+      });
       setNewAccountData({ name: '', email: '', phone: '', role: 'TEACHER', linkedStudentIds: [], assignedClasses: [] });
       await refreshAccounts();
     } catch (error) {
@@ -532,13 +535,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleAccountStatus = async (account: User) => {
     const isActive = account.isActive === false;
+    setAccountsError('');
     try {
-      const response = await fetch(`/api/users/${account.id}/status`, {
+      const response = await fetch(apiUrl(`/api/users/${account.id}/status`), {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({ isActive }),
       });
-      await parseResponseSafely(response);
+      const parsed = await parseResponseSafely(response);
+      if (!parsed.ok) {
+        setAccountsError(parsed.data?.error || parsed.error || 'Unable to update account status.');
+        return;
+      }
       await refreshAccounts();
     } catch (error) {
       setAccountsError(error instanceof Error ? error.message : 'Unable to update account.');
@@ -549,12 +557,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     if (!window.confirm(`Are you sure you want to permanently delete ${account.name} (${account.email})? This action cannot be undone.`)) {
       return;
     }
+    setAccountsError('');
     try {
-      const response = await fetch(`/api/users/${account.id}`, {
+      const response = await fetch(apiUrl(`/api/users/${account.id}`), {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${token}` },
       });
-      await parseResponseSafely(response);
+      const parsed = await parseResponseSafely(response);
+      if (!parsed.ok) {
+        setAccountsError(parsed.data?.error || parsed.error || 'Unable to delete account.');
+        return;
+      }
       await refreshAccounts();
     } catch (error) {
       setAccountsError(error instanceof Error ? error.message : 'Unable to delete account.');
@@ -584,7 +597,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         published: true,
       };
 
-      const res = await fetch('/api/news', {
+      const res = await fetch(apiUrl('/api/news'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -627,7 +640,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const handleDeleteNews = async (id: string) => {
     try {
       ApiClient.deleteNews(id);
-      await fetch(`/api/news/${id}`, {
+      await fetch(apiUrl(`/api/news/${id}`), {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${token}` },
       });
@@ -661,7 +674,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         published: true,
       };
 
-      const res = await fetch('/api/gallery', {
+      const res = await fetch(apiUrl('/api/gallery'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -699,7 +712,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const handleDeleteGallery = async (id: string) => {
     try {
       ApiClient.deleteGallery(id);
-      await fetch(`/api/gallery/${id}`, {
+      await fetch(apiUrl(`/api/gallery/${id}`), {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${token}` },
       });
@@ -815,7 +828,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
       // 1. Post to backend
       try {
-        const res = await fetch('/api/fees/record-payment', {
+        const res = await fetch(apiUrl('/api/fees/record-payment'), {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -2919,6 +2932,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <h4 className="font-bold text-slate-900">Create Account</h4>
                   <button onClick={() => setShowNewAccountModal(false)} aria-label="Close account form" className="text-slate-500 hover:text-slate-900">×</button>
                 </div>
+                {accountsError && <p role="alert" className="p-3 text-xs text-red-800 bg-red-50 border border-red-200 rounded-lg">{accountsError}</p>}
                 <form onSubmit={handleCreateAccount} className="space-y-3">
                   <label className="block text-xs font-semibold text-slate-700">Full name
                     <input required maxLength={120} value={newAccountData.name} onChange={(event) => setNewAccountData({ ...newAccountData, name: event.target.value })} className="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg" />
