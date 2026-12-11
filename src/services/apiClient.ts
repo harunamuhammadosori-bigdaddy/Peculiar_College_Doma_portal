@@ -313,8 +313,48 @@ export const ApiClient = {
     setStorageItem(STORAGE_KEYS.GALLERY, filtered);
   },
 
+  async getAuthSetupStatus(): Promise<{ needsSuperAdminSetup: boolean; adminEmail?: string; backendReachable: boolean }> {
+    try {
+      const res = await fetch(apiUrl('/api/auth/setup-status'));
+      const parsed = await parseResponseSafely<{ needsSuperAdminSetup?: boolean; adminEmail?: string }>(res);
+      if (parsed.ok && parsed.data) {
+        return {
+          needsSuperAdminSetup: Boolean(parsed.data.needsSuperAdminSetup),
+          adminEmail: parsed.data.adminEmail,
+          backendReachable: true,
+        };
+      }
+      return { needsSuperAdminSetup: false, backendReachable: false };
+    } catch {
+      return { needsSuperAdminSetup: false, backendReachable: false };
+    }
+  },
+
+  async claimSuperAdmin(email: string, password: string): Promise<{ user: User; token: string }> {
+    const cleanEmail = email.trim().toLowerCase();
+    const cleanPassword = password.trim();
+    if (!cleanEmail || !cleanPassword) {
+      throw new Error('Super Admin email and password are required.');
+    }
+
+    const res = await fetch(apiUrl('/api/auth/claim-super-admin'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: cleanEmail, password: cleanPassword }),
+    });
+
+    const parsed = await parseResponseSafely<{ user?: User; token?: string; error?: string }>(res);
+    if (parsed.ok && parsed.data?.token && parsed.data?.user) {
+      return { user: parsed.data.user, token: parsed.data.token };
+    }
+    if (parsed.data?.error) {
+      throw new Error(parsed.data.error);
+    }
+    throw new Error(parsed.error || 'Unable to complete Super Admin setup. Verify backend connection.');
+  },
+
   /**
-   * Robust user login with backend-first strategy and client-side edge fallback.
+   * Backend-authoritative user login (never silently falls back to browser localStorage).
    */
   async login(identifier: string, password: string): Promise<{ user: User; token: string }> {
     const cleanId = identifier.trim().toLowerCase();
@@ -324,121 +364,28 @@ export const ApiClient = {
       throw new Error('Please enter both User ID (Email or Admission Number) and Password.');
     }
 
-    // Try backend first
+    let res: Response;
     try {
-      const res = await fetch(apiUrl('/api/auth/login'), {
+      res = await fetch(apiUrl('/api/auth/login'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ identifier: cleanId, email: cleanId, password: cleanPassword }),
       });
-
-      const parsed = await parseResponseSafely(res);
-      if (parsed.ok && parsed.data?.token && parsed.data?.user) {
-        return { user: parsed.data.user, token: parsed.data.token };
-      }
-      if (!parsed.ok && parsed.data?.error) {
-        throw new Error(parsed.data.error);
-      }
-      if (res.status >= 500) {
-        throw new Error(parsed.error || 'Authentication server is currently unavailable.');
-      }
-    } catch (netErr: any) {
-      if (netErr.message && !netErr.message.includes('JSON') && !netErr.message.includes('Failed to fetch') && !netErr.message.includes('404')) {
-        throw netErr;
-      }
+    } catch {
+      throw new Error('Unable to reach the school authentication server. Please verify the backend service is running and BACKEND_URL is configured.');
     }
 
-    // Client-side fallback for Cloudflare Pages static hosting / offline
-    const users = this.getUsers();
-    const students = this.getStudents();
-
-    // 1. Match user by email or admissionNo
-    let user = users.find(
-      (u) => u.email.toLowerCase() === cleanId || (u.admissionNo && u.admissionNo.toLowerCase() === cleanId)
-    );
-
-    // 2. If not found, match by student admission number
-    let student: Student | undefined;
-    if (!user) {
-      student = students.find((s) => s.admissionNo.toLowerCase() === cleanId || s.id.toLowerCase() === cleanId);
-      if (student) {
-        user = users.find((u) => (u.linkedStudentIds || []).includes(student?.id || '') && u.role === 'STUDENT');
-        if (!user) {
-          const studentEmail = `${student.firstName.toLowerCase()}${student.lastName.toLowerCase()}@peculiarschools.edu.ng`;
-          user = {
-            id: `usr-${student.id}`,
-            email: studentEmail,
-            admissionNo: student.admissionNo,
-            name: `${student.firstName} ${student.lastName}`,
-            role: 'STUDENT',
-            phone: student.parentPhone,
-            linkedStudentIds: [student.id],
-            hasCustomPassword: false,
-            createdAt: new Date().toISOString(),
-          };
-        }
-      }
-    } else if (user.role === 'STUDENT') {
-      student = students.find((s) => (user?.linkedStudentIds || []).includes(s.id));
+    const parsed = await parseResponseSafely<{ user?: User; token?: string; error?: string }>(res);
+    if (parsed.ok && parsed.data?.token && parsed.data?.user) {
+      return { user: parsed.data.user, token: parsed.data.token };
     }
-
-    // Check if matched student is suspended or deactivated
-    const matchedStudent = student || students.find((s) => s.admissionNo.toLowerCase() === cleanId || s.id.toLowerCase() === cleanId);
-    if (matchedStudent && (matchedStudent.status === 'DEACTIVATED' || matchedStudent.status === 'SUSPENDED')) {
-      throw new Error(`Your student portal account has been ${matchedStudent.status.toLowerCase()}. Access is restricted. Please contact the school administration.`);
+    if (!parsed.ok && parsed.data?.error) {
+      throw new Error(parsed.data.error);
     }
-
-    if (!user) {
-      throw new Error('No registered account found with this School Email or Admission Number.');
+    if (res.status === 404 || !parsed.data) {
+      throw new Error('Authentication API not found. Ensure api/[...path].ts and BACKEND_URL are configured on Vercel.');
     }
-
-    if (user.role === 'STUDENT') {
-      const currentStu = student || students.find((s) => (user?.linkedStudentIds || []).includes(s.id));
-      if (currentStu && (currentStu.status === 'DEACTIVATED' || currentStu.status === 'SUSPENDED')) {
-        throw new Error(`Your student portal account has been ${currentStu.status.toLowerCase()}. Access is restricted. Please contact the school administration.`);
-      }
-    }
-
-    if (user.isActive === false) {
-      if (user.role === 'STUDENT') {
-        throw new Error('Your student portal account has been deactivated. Access is restricted. Please contact the school administration.');
-      }
-      throw new Error('This account has been deactivated. Please contact the system administrator.');
-    }
-
-    // Check custom updated passwords in local storage first
-    const customPasswords = getStorageItem<Record<string, string>>(STORAGE_KEYS.PASSWORDS, {});
-    const customPass =
-      customPasswords[user.email.toLowerCase()] ||
-      (user.admissionNo ? customPasswords[user.admissionNo.toLowerCase()] : undefined) ||
-      (student?.admissionNo ? customPasswords[student.admissionNo.toLowerCase()] : undefined);
-
-    let isMatch = false;
-
-    if (user.role === 'STUDENT') {
-      if (customPass) {
-        // If password was changed after login, require the custom password
-        isMatch = customPass === cleanPassword;
-      } else {
-        // Default student password is the parent phone number
-        const parentPhone = user.phone || student?.parentPhone;
-        isMatch = isPhoneNumberMatch(cleanPassword, parentPhone);
-      }
-    } else {
-      isMatch = Boolean(customPass && customPass === cleanPassword);
-    }
-
-    if (!isMatch) {
-      const errorMsg =
-        user.role === 'STUDENT'
-          ? 'Incorrect password. (Students: Default password is your registered parent phone number).'
-          : 'Incorrect password. Please check your credentials.';
-      throw new Error(errorMsg);
-    }
-
-    // Generate valid client session token
-    const token = `pcd-session-${user.id}-${Date.now()}`;
-    return { user, token };
+    throw new Error(parsed.error || 'Authentication server is currently unavailable.');
   },
 
   /**

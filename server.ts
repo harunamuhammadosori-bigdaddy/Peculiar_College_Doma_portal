@@ -49,8 +49,11 @@ import { createIpRateLimiter } from './src/server/rateLimit';
 
 dotenv.config();
 
-const PORT = Number(process.env.PORT || 3000);
+const PORT = process.env.NODE_ENV === 'production'
+  ? Number(process.env.PORT || 3000)
+  : 3000;
 const DB_FILE = path.join(process.cwd(), '.data-store.json');
+const mongoUri = (process.env.MONGODB_URI || process.env.MONGODB_URL || '').trim();
 const jwtSecret = (process.env.JWT_SECRET && process.env.JWT_SECRET.length >= 32)
   ? process.env.JWT_SECRET
   : (process.env.JWT_SECRET ? process.env.JWT_SECRET.padEnd(32, '0') : randomBytes(32).toString('hex'));
@@ -79,68 +82,92 @@ interface DatabaseState {
   auditLogs: AuditLog[];
 }
 
-function loadDatabase(): DatabaseState {
-  let state: DatabaseState | null = null;
-  try {
-    if (fs.existsSync(DB_FILE)) {
-      const raw = fs.readFileSync(DB_FILE, 'utf-8');
-      state = JSON.parse(raw);
-    }
-  } catch (err) {
-    console.error('Error loading DB file, fallback to initial state', err);
-  }
-
-  if (!state) {
-    if (process.env.NODE_ENV === 'production') {
-      console.log('[Database] Bootstrapping clean initial state for production container');
-    }
-    state = {
-      users: INITIAL_USERS.map((user) => ({ ...user, isDemo: false })),
-      students: INITIAL_STUDENTS,
-      admissions: INITIAL_ADMISSIONS,
-      results: INITIAL_RESULTS,
-      fees: INITIAL_FEES,
-      news: INITIAL_NEWS,
-      gallery: INITIAL_GALLERY_MEDIA,
-      contactMessages: INITIAL_CONTACT_MESSAGES,
-      auditLogs: INITIAL_AUDIT_LOGS,
-    };
-  }
-
-  if (!state.gallery || state.gallery.length < INITIAL_GALLERY_MEDIA.length) {
-    state.gallery = INITIAL_GALLERY_MEDIA;
-  }
-  if (!state.news || state.news.length < INITIAL_NEWS.length) {
-    state.news = INITIAL_NEWS;
-  }
-
-  markSeedDemoUsers(state.users, INITIAL_USERS, allowDemoCredentials);
-  for (const user of state.users) {
+function normalizeUsersState(users: User[]): boolean {
+  let modified = false;
+  markSeedDemoUsers(users, INITIAL_USERS, allowDemoCredentials);
+  for (const user of users) {
     if (typeof user.password !== 'string' || !user.password || isBcryptHash(user.password)) continue;
     const legacyPassword = user.password;
     user.password = hashPassword(legacyPassword);
+    modified = true;
     if (isSharedPassword(legacyPassword) && user.isDemo !== true) {
       user.mustChangePassword = true;
       user.tokenVersion = (user.tokenVersion || 0) + 1;
     }
   }
 
-  const adminUser = state.users.find((u) => u.id === 'usr-super-admin' || u.role === 'SUPER_ADMIN');
+  let adminUser = users.find((u) => u.id === 'usr-super-admin' || u.role === 'SUPER_ADMIN');
+  if (!adminUser && INITIAL_USERS[0]) {
+    adminUser = { ...INITIAL_USERS[0], isDemo: false };
+    users.unshift(adminUser);
+    modified = true;
+  }
   if (adminUser) {
-    if (process.env.SUPER_ADMIN_PASSWORD) {
-      adminUser.password = hashPassword(process.env.SUPER_ADMIN_PASSWORD);
-      adminUser.hasCustomPassword = true;
-    } else if (!adminUser.password || !isBcryptHash(adminUser.password) || !verifyAccountPassword(adminUser, 'Haruna@PCD2026!', false)) {
-      adminUser.password = hashPassword('Haruna@PCD2026!');
-      adminUser.hasCustomPassword = true;
+    const configuredEmail = (process.env.SUPER_ADMIN_EMAIL || '').trim().toLowerCase();
+    if (configuredEmail && adminUser.email.toLowerCase() !== configuredEmail) {
+      adminUser.email = configuredEmail;
+      modified = true;
+    }
+    if (adminUser.isDemo !== false || adminUser.isActive === false) {
+      adminUser.isDemo = false;
+      adminUser.isActive = true;
+      modified = true;
+    }
+    const configuredPass = (process.env.SUPER_ADMIN_PASSWORD || '').trim();
+    if (configuredPass) {
+      if (!adminUser.password || !isBcryptHash(adminUser.password) || !verifyAccountPassword(adminUser, configuredPass, false)) {
+        adminUser.password = hashPassword(configuredPass);
+        adminUser.hasCustomPassword = true;
+        adminUser.mustChangePassword = false;
+        modified = true;
+      }
+    }
+  }
+  return modified;
+}
+
+function loadLocalBootstrapState(): DatabaseState {
+  let state: DatabaseState | null = null;
+  if (!mongoUri && process.env.NODE_ENV !== 'production') {
+    try {
+      if (fs.existsSync(DB_FILE)) {
+        const raw = fs.readFileSync(DB_FILE, 'utf-8');
+        state = JSON.parse(raw);
+      }
+    } catch (err) {
+      console.error('Error loading DB file, fallback to initial state', err);
     }
   }
 
-  saveDatabase(state);
+  if (!state) {
+    state = {
+      users: INITIAL_USERS.map((user) => ({ ...user, isDemo: false })),
+      students: [...INITIAL_STUDENTS],
+      admissions: [...INITIAL_ADMISSIONS],
+      results: [...INITIAL_RESULTS],
+      fees: [...INITIAL_FEES],
+      news: [...INITIAL_NEWS],
+      gallery: [...INITIAL_GALLERY_MEDIA],
+      contactMessages: [...INITIAL_CONTACT_MESSAGES],
+      auditLogs: [...INITIAL_AUDIT_LOGS],
+    };
+  }
+
+  if (!state.gallery || state.gallery.length < INITIAL_GALLERY_MEDIA.length) {
+    state.gallery = [...INITIAL_GALLERY_MEDIA];
+  }
+  if (!state.news || state.news.length < INITIAL_NEWS.length) {
+    state.news = [...INITIAL_NEWS];
+  }
+
+  normalizeUsersState(state.users);
+  if (!mongoUri && process.env.NODE_ENV !== 'production') {
+    writeLocalDatabaseSync(state);
+  }
   return state;
 }
 
-function saveDatabase(state: DatabaseState) {
+function writeLocalDatabaseSync(state: DatabaseState) {
   try {
     const temporaryPath = `${DB_FILE}.tmp`;
     fs.writeFileSync(temporaryPath, JSON.stringify(state, null, 2), { encoding: 'utf-8', mode: 0o600 });
@@ -148,20 +175,41 @@ function saveDatabase(state: DatabaseState) {
   } catch (err: any) {
     console.warn('[Database] Local disk write skipped or failed:', err?.message || err);
   }
+}
 
-  // Also persist to MongoDB Atlas if connected
-  if (mongoose.connection.readyState === 1) {
-    AppStateModel.updateOne(
+async function persistDatabase(state: DatabaseState): Promise<void> {
+  if (mongoUri || process.env.NODE_ENV === 'production') {
+    if (mongoose.connection.readyState !== 1) {
+      throw new Error('MongoDB connection is not active. Database write aborted.');
+    }
+    await AppStateModel.updateOne(
       { key: 'pcd_main_state' },
       { $set: { data: state } },
       { upsert: true }
-    ).catch((err: any) => {
-      console.warn('[MongoDB] Background state persistence sync error:', err?.message || err);
-    });
+    );
+    return;
   }
+
+  writeLocalDatabaseSync(state);
 }
 
-const db = loadDatabase();
+function saveDatabase(state: DatabaseState) {
+  if (mongoUri || process.env.NODE_ENV === 'production') {
+    if (mongoose.connection.readyState === 1) {
+      AppStateModel.updateOne(
+        { key: 'pcd_main_state' },
+        { $set: { data: state } },
+        { upsert: true }
+      ).catch((err: any) => {
+        console.warn('[MongoDB] Background state persistence sync error:', err?.message || err);
+      });
+    }
+    return;
+  }
+  writeLocalDatabaseSync(state);
+}
+
+const db = loadLocalBootstrapState();
 
 // Helper to log audit trail
 function addAuditLog(actorEmail: string, actorRole: UserRole, action: string, target: string, details: string, ip = '127.0.0.1') {
@@ -176,7 +224,6 @@ function addAuditLog(actorEmail: string, actorRole: UserRole, action: string, ta
     ipAddress: ip,
   };
   db.auditLogs.unshift(entry);
-  saveDatabase(db);
 }
 
 // Token simulation / session validator
@@ -241,58 +288,40 @@ async function startServer() {
     next();
   });
 
-  // Connect to MongoDB if MONGODB_URI is configured
-  if (process.env.MONGODB_URI) {
-    mongoose.set('bufferCommands', false);
-    mongoose
-      .connect(process.env.MONGODB_URI, {
-        serverSelectionTimeoutMS: 5000,
-      })
-      .then(async () => {
-        console.log('[MongoDB] Connected successfully to MongoDB Atlas cluster');
-        try {
-          const doc = await AppStateModel.findOne({ key: 'pcd_main_state' });
-          if (doc && doc.data && typeof doc.data === 'object') {
-            const remote = doc.data as Partial<DatabaseState>;
-            if (Array.isArray(remote.users) && remote.users.length) db.users = remote.users;
-            if (Array.isArray(remote.students) && remote.students.length) db.students = remote.students;
-            if (Array.isArray(remote.admissions) && remote.admissions.length) db.admissions = remote.admissions;
-            if (Array.isArray(remote.results) && remote.results.length) db.results = remote.results;
-            if (Array.isArray(remote.fees) && remote.fees.length) db.fees = remote.fees;
-            if (Array.isArray(remote.news) && remote.news.length) db.news = remote.news;
-            if (Array.isArray(remote.gallery) && remote.gallery.length) db.gallery = remote.gallery;
-            if (Array.isArray(remote.contactMessages) && remote.contactMessages.length) db.contactMessages = remote.contactMessages;
-            if (Array.isArray(remote.auditLogs) && remote.auditLogs.length) db.auditLogs = remote.auditLogs;
+  // Connect to MongoDB before serving requests when MONGODB_URI / MONGODB_URL is set or in production
+  if (process.env.NODE_ENV === 'production' && !mongoUri) {
+    throw new Error('MONGODB_URI must be configured in production.');
+  }
 
-            markSeedDemoUsers(db.users, INITIAL_USERS, allowDemoCredentials);
-            let adminUser = db.users.find((u) => u.id === 'usr-super-admin' || u.role === 'SUPER_ADMIN');
-            if (!adminUser && INITIAL_USERS[0]) {
-              adminUser = { ...INITIAL_USERS[0], isDemo: false };
-              db.users.unshift(adminUser);
-            }
-            if (adminUser) {
-              adminUser.isDemo = false;
-              adminUser.isActive = true;
-              if (process.env.SUPER_ADMIN_PASSWORD) {
-                adminUser.password = hashPassword(process.env.SUPER_ADMIN_PASSWORD);
-                adminUser.hasCustomPassword = true;
-              } else if (!adminUser.password || !isBcryptHash(adminUser.password)) {
-                adminUser.password = INITIAL_USERS[0]?.password || hashPassword('Haruna@PCD2026!');
-                adminUser.hasCustomPassword = true;
-              }
-            }
-            console.log('[MongoDB] Successfully hydrated active school records from MongoDB Atlas');
-          } else {
-            await AppStateModel.updateOne({ key: 'pcd_main_state' }, { $set: { data: db } }, { upsert: true });
-            console.log('[MongoDB] Initialized and seeded primary school state to MongoDB Atlas cluster');
-          }
-        } catch (syncErr: any) {
-          console.warn('[MongoDB] Initial state sync skipped:', syncErr?.message || syncErr);
-        }
-      })
-      .catch((err) => {
-        console.warn('[MongoDB] MongoDB Atlas connection pending IP whitelist or offline:', err.message);
-      });
+  if (mongoUri) {
+    mongoose.set('bufferCommands', false);
+    await mongoose.connect(mongoUri, {
+      serverSelectionTimeoutMS: 10000,
+    });
+    console.log('[MongoDB] Connected successfully to MongoDB Atlas cluster');
+
+    const doc = await AppStateModel.findOne({ key: 'pcd_main_state' });
+    if (doc && doc.data && typeof doc.data === 'object') {
+      const remote = doc.data as Partial<DatabaseState>;
+      if (Array.isArray(remote.users) && remote.users.length) db.users = remote.users;
+      if (Array.isArray(remote.students)) db.students = remote.students;
+      if (Array.isArray(remote.admissions)) db.admissions = remote.admissions;
+      if (Array.isArray(remote.results)) db.results = remote.results;
+      if (Array.isArray(remote.fees)) db.fees = remote.fees;
+      if (Array.isArray(remote.news) && remote.news.length) db.news = remote.news;
+      if (Array.isArray(remote.gallery) && remote.gallery.length) db.gallery = remote.gallery;
+      if (Array.isArray(remote.contactMessages)) db.contactMessages = remote.contactMessages;
+      if (Array.isArray(remote.auditLogs)) db.auditLogs = remote.auditLogs;
+
+      const updated = normalizeUsersState(db.users);
+      if (updated) {
+        await AppStateModel.updateOne({ key: 'pcd_main_state' }, { $set: { data: db } }, { upsert: true });
+      }
+      console.log('[MongoDB] Successfully hydrated active school records from MongoDB Atlas');
+    } else {
+      await AppStateModel.updateOne({ key: 'pcd_main_state' }, { $set: { data: db } }, { upsert: true });
+      console.log('[MongoDB] Initialized and seeded primary school state to MongoDB Atlas cluster');
+    }
   }
 
   // 1. Health check
@@ -319,7 +348,73 @@ async function startServer() {
   const passwordResetOtps = new Map<string, PasswordResetOtp>();
 
   // 2. Authentication routes
-  app.post('/api/auth/login', loginRateLimit, (req, res) => {
+  app.get('/api/auth/setup-status', (_req, res) => {
+    const adminUser = db.users.find((u) => u.id === 'usr-super-admin' || u.role === 'SUPER_ADMIN');
+    const needsSuperAdminSetup =
+      !process.env.SUPER_ADMIN_PASSWORD &&
+      Boolean(adminUser) &&
+      (!adminUser?.password || !isBcryptHash(adminUser.password));
+    res.json({
+      needsSuperAdminSetup,
+      adminEmail: needsSuperAdminSetup ? adminUser?.email : undefined,
+    });
+  });
+
+  app.post('/api/auth/claim-super-admin', loginRateLimit, async (req, res) => {
+    const adminUser = db.users.find((u) => u.id === 'usr-super-admin' || u.role === 'SUPER_ADMIN');
+    const alreadyConfigured =
+      Boolean(process.env.SUPER_ADMIN_PASSWORD) ||
+      Boolean(adminUser?.password && isBcryptHash(adminUser.password));
+    if (!adminUser || alreadyConfigured) {
+      return res.status(403).json({ error: 'Super Admin account has already been configured. Please sign in normally.' });
+    }
+
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
+    if (!email || email !== adminUser.email.toLowerCase()) {
+      return res.status(400).json({ error: `Enter the registered Super Admin email (${adminUser.email}).` });
+    }
+    if (password.length < 8 || isSharedPassword(password)) {
+      return res.status(400).json({ error: 'Choose a strong private password with at least 8 characters.' });
+    }
+
+    const prevPassword = adminUser.password;
+    const prevHasCustom = adminUser.hasCustomPassword;
+    const prevMustChange = adminUser.mustChangePassword;
+    try {
+      adminUser.password = hashPassword(password);
+      adminUser.hasCustomPassword = true;
+      adminUser.mustChangePassword = false;
+      adminUser.isActive = true;
+      adminUser.isDemo = false;
+      addAuditLog(adminUser.email, adminUser.role, 'SUPER_ADMIN_CLAIMED', adminUser.name, 'Initial Super Admin password claimed', req.ip);
+      await persistDatabase(db);
+    } catch {
+      adminUser.password = prevPassword;
+      adminUser.hasCustomPassword = prevHasCustom;
+      adminUser.mustChangePassword = prevMustChange;
+      return res.status(503).json({ error: 'Unable to save Super Admin password to database. Please try again.' });
+    }
+
+    const token = issueVersionedSessionToken(adminUser.id, jwtSecret, adminUser.tokenVersion || 0);
+    return res.json({
+      token,
+      user: {
+        id: adminUser.id,
+        email: adminUser.email,
+        admissionNo: adminUser.admissionNo,
+        name: adminUser.name,
+        role: adminUser.role,
+        phone: adminUser.phone,
+        linkedStudentIds: adminUser.linkedStudentIds,
+        assignedClasses: adminUser.assignedClasses,
+        hasCustomPassword: true,
+        mustChangePassword: false,
+      },
+    });
+  });
+
+  app.post('/api/auth/login', loginRateLimit, async (req, res) => {
     const rawIdentifier = (req.body.identifier || req.body.email || '').trim();
     const password = typeof req.body.password === 'string' ? req.body.password : '';
     if (!rawIdentifier || !password) {
@@ -327,7 +422,7 @@ async function startServer() {
     }
 
     const normalizedId = rawIdentifier.toLowerCase();
-    
+
     // 1. Try finding user directly by email or admissionNo
     let user = db.users.find(
       (u) => u.email.toLowerCase() === normalizedId || (u.admissionNo && u.admissionNo.toLowerCase() === normalizedId)
@@ -345,10 +440,8 @@ async function startServer() {
 
     // 2. If not found, check if identifier matches a student's admission number or ID
     if (!user && directStudentMatch) {
-      // Find existing user linked to this student
       user = db.users.find((u) => (u.linkedStudentIds || []).includes(directStudentMatch.id) && u.role === 'STUDENT');
       if (!user) {
-        // Auto-provision user account for student
         const studentEmail = `${directStudentMatch.firstName.toLowerCase()}${directStudentMatch.lastName.toLowerCase()}@peculiarschools.edu.ng`;
         user = {
           id: `usr-${directStudentMatch.id}`,
@@ -364,7 +457,7 @@ async function startServer() {
           createdAt: new Date().toISOString(),
         };
         db.users.push(user);
-        saveDatabase(db);
+        await persistDatabase(db).catch(() => {});
       }
     }
 
@@ -389,6 +482,12 @@ async function startServer() {
       return res.status(403).json({ error: restrictedMessage });
     }
 
+    if (user && user.role === 'SUPER_ADMIN' && (!user.password || !isBcryptHash(user.password))) {
+      return res.status(403).json({
+        error: 'Super Admin password has not been set yet. Use the First-Time Setup form or set SUPER_ADMIN_PASSWORD on your server.',
+      });
+    }
+
     if (!user || !verifyAccountPassword(user, password, allowDemoCredentials)) {
       const errorMessage =
         user?.role === 'STUDENT'
@@ -399,12 +498,13 @@ async function startServer() {
 
     if (!isBcryptHash(user.password) && user.hasCustomPassword) {
       user.password = hashPassword(password);
-      saveDatabase(db);
+      await persistDatabase(db).catch(() => {});
     }
 
     const token = issueVersionedSessionToken(user.id, jwtSecret, user.tokenVersion || 0);
 
     addAuditLog(user.email, user.role, 'USER_LOGIN', user.name, 'Successful authentication', req.ip);
+    saveDatabase(db);
 
     res.json({
       token,
@@ -517,7 +617,7 @@ async function startServer() {
   });
 
   // Verify OTP and set new password
-  app.post('/api/auth/forgot-password/verify-otp', publicFormRateLimit, (req, res) => {
+  app.post('/api/auth/forgot-password/verify-otp', publicFormRateLimit, async (req, res) => {
     const rawId = (req.body.identifier || req.body.email || '').trim();
     const otp = (req.body.otp || '').trim();
     const newPassword = typeof req.body.newPassword === 'string' ? req.body.newPassword.trim() : '';
@@ -581,12 +681,16 @@ async function startServer() {
     user.hasCustomPassword = true;
     user.mustChangePassword = false;
     user.tokenVersion = (user.tokenVersion || 0) + 1;
-    saveDatabase(db);
+
+    addAuditLog(user.email, user.role, 'PASSWORD_RESET_SUCCESS', user.name, 'Password successfully reset via parent phone OTP', req.ip);
+    try {
+      await persistDatabase(db);
+    } catch {
+      return res.status(503).json({ error: 'Database unavailable. Password reset could not be saved.' });
+    }
 
     // Clean up used OTP
     passwordResetOtps.delete(normalized);
-
-    addAuditLog(user.email, user.role, 'PASSWORD_RESET_SUCCESS', user.name, 'Password successfully reset via parent phone OTP', req.ip);
 
     res.json({
       success: true,
@@ -601,7 +705,7 @@ async function startServer() {
     res.json({ user: safeUser });
   });
 
-  app.post('/api/auth/change-password', (req, res) => {
+  app.post('/api/auth/change-password', async (req, res) => {
     const user = requireRole(req, res, ['SUPER_ADMIN', 'ADMIN', 'PRINCIPAL', 'TEACHER', 'ACCOUNTANT', 'PARENT', 'STUDENT', 'APPLICANT']);
     if (!user) return;
     const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
@@ -613,12 +717,24 @@ async function startServer() {
     if (newPassword.length < minLength || newPassword === currentPassword) {
       return res.status(400).json({ error: `Choose a different password with at least ${minLength} characters` });
     }
+    const prevPassword = user.password;
+    const prevHasCustom = user.hasCustomPassword;
+    const prevMustChange = user.mustChangePassword;
+    const prevVersion = user.tokenVersion || 0;
     user.password = hashPassword(newPassword);
     user.hasCustomPassword = true;
     user.mustChangePassword = false;
-    user.tokenVersion = (user.tokenVersion || 0) + 1;
-    saveDatabase(db);
+    user.tokenVersion = prevVersion + 1;
     addAuditLog(user.email, user.role, 'PASSWORD_CHANGED', user.id, 'Changed account password', req.ip);
+    try {
+      await persistDatabase(db);
+    } catch {
+      user.password = prevPassword;
+      user.hasCustomPassword = prevHasCustom;
+      user.mustChangePassword = prevMustChange;
+      user.tokenVersion = prevVersion;
+      return res.status(503).json({ error: 'Database unavailable. Password change could not be saved.' });
+    }
     res.json({ success: true, message: 'Password changed. Sign in again to continue.' });
   });
 
@@ -629,7 +745,7 @@ async function startServer() {
     res.json({ accounts });
   });
 
-  app.post('/api/users', (req, res) => {
+  app.post('/api/users', async (req, res) => {
     const actor = requireRole(req, res, ['SUPER_ADMIN']);
     if (!actor) return;
     const data = req.body || {};
@@ -678,28 +794,41 @@ async function startServer() {
       createdAt: new Date().toISOString(),
     };
     db.users.unshift(account);
-    saveDatabase(db);
     addAuditLog(actor.email, actor.role, 'ACCOUNT_CREATED', account.id, `Created ${account.role} account ${account.email}`, req.ip);
+    try {
+      await persistDatabase(db);
+    } catch {
+      db.users.shift();
+      return res.status(503).json({ error: 'Database unavailable. Account creation failed and was not saved.' });
+    }
     const { password: _password, ...safeAccount } = account;
     res.status(201).json({ account: safeAccount, temporaryPassword });
   });
 
-  app.patch('/api/users/:id/status', (req, res) => {
+  app.patch('/api/users/:id/status', async (req, res) => {
     const actor = requireRole(req, res, ['SUPER_ADMIN']);
     if (!actor) return;
     const target = db.users.find((account) => account.id === req.params.id);
     if (!target) return res.status(404).json({ error: 'Account not found' });
     if (target.role === 'SUPER_ADMIN') return res.status(403).json({ error: 'Super Admin accounts cannot be deactivated here' });
     if (typeof req.body?.isActive !== 'boolean') return res.status(400).json({ error: 'isActive must be true or false' });
+    const prevActive = target.isActive;
+    const prevVersion = target.tokenVersion || 0;
     target.isActive = req.body.isActive;
-    target.tokenVersion = (target.tokenVersion || 0) + 1;
-    saveDatabase(db);
+    target.tokenVersion = prevVersion + 1;
     addAuditLog(actor.email, actor.role, req.body.isActive ? 'ACCOUNT_REACTIVATED' : 'ACCOUNT_DEACTIVATED', target.id, `${target.email} ${req.body.isActive ? 'reactivated' : 'deactivated'}`, req.ip);
+    try {
+      await persistDatabase(db);
+    } catch {
+      target.isActive = prevActive;
+      target.tokenVersion = prevVersion;
+      return res.status(503).json({ error: 'Database unavailable. Account status update failed.' });
+    }
     const { password: _password, ...safeAccount } = target;
     res.json({ account: safeAccount });
   });
 
-  app.delete('/api/users/:id', (req, res) => {
+  app.delete('/api/users/:id', async (req, res) => {
     const actor = requireRole(req, res, ['SUPER_ADMIN']);
     if (!actor) return;
     const targetIndex = db.users.findIndex((account) => account.id === req.params.id);
@@ -707,13 +836,18 @@ async function startServer() {
     const target = db.users[targetIndex];
     if (target.role === 'SUPER_ADMIN') return res.status(403).json({ error: 'Super Admin accounts cannot be deleted' });
     db.users.splice(targetIndex, 1);
-    saveDatabase(db);
     addAuditLog(actor.email, actor.role, 'ACCOUNT_DELETED', target.id, `Permanently deleted ${target.role} account ${target.email}`, req.ip);
+    try {
+      await persistDatabase(db);
+    } catch {
+      db.users.splice(targetIndex, 0, target);
+      return res.status(503).json({ error: 'Database unavailable. Account deletion failed.' });
+    }
     res.json({ success: true, message: `Account ${target.email} permanently deleted` });
   });
 
   // 3. Admissions API
-  app.post('/api/admissions', publicFormRateLimit, (req, res) => {
+  app.post('/api/admissions', publicFormRateLimit, async (req, res) => {
     const data = req.body;
 
     // Strict input validation
@@ -753,9 +887,13 @@ async function startServer() {
     };
 
     db.admissions.unshift(newApplication);
-    saveDatabase(db);
-
     addAuditLog('public_applicant', 'PARENT', 'ADMISSION_SUBMITTED', newId, `Application for ${newApplication.firstName} ${newApplication.lastName}`);
+    try {
+      await persistDatabase(db);
+    } catch {
+      db.admissions.shift();
+      return res.status(503).json({ error: 'Database unavailable. Admission application could not be saved.' });
+    }
 
     res.status(201).json({
       success: true,
@@ -866,7 +1004,7 @@ async function startServer() {
     return res.json({ success: true, application: sanitizeAdmissionForPublic(matched) });
   });
 
-  app.patch('/api/admissions/:id/status', (req, res) => {
+  app.patch('/api/admissions/:id/status', async (req, res) => {
     const user = extractUserFromHeader(req);
     if (!user || (user.role !== 'ADMIN' && user.role !== 'SUPER_ADMIN' && user.role !== 'PRINCIPAL')) {
       return res.status(403).json({ error: 'Unauthorized' });
@@ -886,8 +1024,12 @@ async function startServer() {
     item.reviewedBy = user.name;
     item.reviewedAt = new Date().toISOString();
 
-    saveDatabase(db);
     addAuditLog(user.email, user.role, 'ADMISSION_STATUS_UPDATED', id, `Updated to ${status}`);
+    try {
+      await persistDatabase(db);
+    } catch {
+      return res.status(503).json({ error: 'Database unavailable. Admission update could not be saved.' });
+    }
 
     res.json({ success: true, application: item });
   });
@@ -914,7 +1056,7 @@ async function startServer() {
     res.json({ students: visibleStudents });
   });
 
-  app.post('/api/students', (req, res) => {
+  app.post('/api/students', async (req, res) => {
     const user = requireRole(req, res, ['ADMIN', 'SUPER_ADMIN', 'PRINCIPAL']);
     if (!user) return;
 
@@ -971,6 +1113,7 @@ async function startServer() {
     }
 
     let temporaryPassword: string | undefined;
+    let createdPortalUser = false;
     db.students.unshift(newStudent);
     if (parentAccount) {
       parentAccount.linkedStudentIds = Array.from(new Set([...(parentAccount.linkedStudentIds || []), newStudent.id]));
@@ -987,6 +1130,7 @@ async function startServer() {
       if (parentId) existingPortalUser.linkedStudentIds = Array.from(new Set([...(existingPortalUser.linkedStudentIds || []), newStudent.id]));
     } else {
       temporaryPassword = randomBytes(24).toString('base64url');
+      createdPortalUser = true;
       db.users.unshift({
         id: `usr-student-${randomUUID()}`,
         email: generatedEmail,
@@ -1002,14 +1146,20 @@ async function startServer() {
       });
     }
 
-    saveDatabase(db);
     addAuditLog(user.email, user.role, 'STUDENT_ENROLLED', newStudent.admissionNo, `Enrolled ${newStudent.firstName} ${newStudent.lastName} into ${newStudent.className}`);
+    try {
+      await persistDatabase(db);
+    } catch {
+      db.students.shift();
+      if (createdPortalUser) db.users.shift();
+      return res.status(503).json({ error: 'Database unavailable. Student enrollment could not be saved.' });
+    }
 
     res.status(201).json({ student: newStudent, studentPortal: { email: generatedEmail, temporaryPassword } });
   });
 
   // 4b. Update Student Status (Active, Deactivated, Suspended)
-  app.patch('/api/students/:id/status', (req, res) => {
+  app.patch('/api/students/:id/status', async (req, res) => {
     const user = requireRole(req, res, ['ADMIN', 'SUPER_ADMIN', 'PRINCIPAL']);
     if (!user) return;
 
@@ -1029,15 +1179,12 @@ async function startServer() {
     const previousStatus = student.status;
     student.status = status;
 
-    // Immediately toggle active access on all student portal accounts associated with this student
     const studentUsers = db.users.filter((u) => u.role === 'STUDENT' && (u.linkedStudentIds || []).includes(student.id));
     studentUsers.forEach((stuUser) => {
-      // If student is DEACTIVATED or SUSPENDED, set isActive to false and bump tokenVersion to revoke active JWTs
       stuUser.isActive = (status === 'ACTIVE');
       stuUser.tokenVersion = (stuUser.tokenVersion || 0) + 1;
     });
 
-    saveDatabase(db);
     addAuditLog(
       user.email,
       user.role,
@@ -1045,12 +1192,21 @@ async function startServer() {
       student.admissionNo,
       `Changed student status from ${previousStatus} to ${status} for ${student.firstName} ${student.lastName}`
     );
+    try {
+      await persistDatabase(db);
+    } catch {
+      student.status = previousStatus;
+      studentUsers.forEach((stuUser) => {
+        stuUser.isActive = (previousStatus === 'ACTIVE');
+      });
+      return res.status(503).json({ error: 'Database unavailable. Student status could not be updated.' });
+    }
 
     res.json({ success: true, student, message: `Student status updated to ${status}.` });
   });
 
   // 4c. Edit Student Details
-  app.patch('/api/students/:id', (req, res) => {
+  app.patch('/api/students/:id', async (req, res) => {
     const user = requireRole(req, res, ['ADMIN', 'SUPER_ADMIN', 'PRINCIPAL']);
     if (!user) return;
 
@@ -1087,8 +1243,12 @@ async function startServer() {
       });
     }
 
-    saveDatabase(db);
     addAuditLog(user.email, user.role, 'STUDENT_UPDATED', student.admissionNo, `Updated record for ${student.firstName} ${student.lastName}`);
+    try {
+      await persistDatabase(db);
+    } catch {
+      return res.status(503).json({ error: 'Database unavailable. Student update could not be saved.' });
+    }
 
     res.json({ success: true, student });
   });
@@ -1103,7 +1263,7 @@ async function startServer() {
     res.json({ results: visibleResults });
   });
 
-  app.post('/api/results', (req, res) => {
+  app.post('/api/results', async (req, res) => {
     const user = requireRole(req, res, ['ADMIN', 'SUPER_ADMIN', 'PRINCIPAL', 'TEACHER']);
     if (!user) return;
 
@@ -1192,8 +1352,17 @@ async function startServer() {
       db.results.push(resultRecord);
     }
 
-    saveDatabase(db);
     addAuditLog(user.email, user.role, 'RESULT_SAVED', resultRecord.admissionNo, `Saved result for ${resultRecord.studentName}`);
+    try {
+      await persistDatabase(db);
+    } catch {
+      if (existingIndex >= 0 && existingResult) {
+        db.results[existingIndex] = existingResult;
+      } else {
+        db.results.pop();
+      }
+      return res.status(503).json({ error: 'Database unavailable. Academic result could not be saved.' });
+    }
 
     res.json({ success: true, result: resultRecord });
   });
@@ -1227,7 +1396,7 @@ async function startServer() {
     return res.status(403).json({ error: 'Unauthorized to access fee records' });
   });
 
-  app.post('/api/fees/record-payment', (req, res) => {
+  app.post('/api/fees/record-payment', async (req, res) => {
     const user = requireRole(req, res, ['ACCOUNTANT', 'ADMIN', 'SUPER_ADMIN', 'PRINCIPAL']);
     if (!user) return;
 
@@ -1244,12 +1413,11 @@ async function startServer() {
             fee.term === targetTerm
         );
 
-    // If not found for target term, but studentId is provided, check if ledger exists for any term
     if (!ledger && studentId) {
       ledger = db.fees.find((fee) => fee.studentId === studentId && fee.term === targetTerm);
     }
 
-    // If student has no fee obligation yet for this term, automatically create it!
+    let createdNewLedger = false;
     if (!ledger) {
       const student = db.students.find(
         (s) =>
@@ -1287,32 +1455,38 @@ async function startServer() {
         status: 'UNPAID',
         payments: [],
       };
+      createdNewLedger = true;
       db.fees.unshift(ledger);
     }
 
     const amountPaid = Number(amount);
     if (!Number.isFinite(amountPaid) || amountPaid <= 0 || Math.round(amountPaid * 100) !== amountPaid * 100) {
+      if (createdNewLedger) db.fees.shift();
       return res.status(400).json({ error: 'Invalid payment amount' });
     }
 
     const allowedMethods = ['Bank Transfer', 'Cash (Bursary)', 'POS', 'Online Transfer'];
     if (!allowedMethods.includes(paymentMethod)) {
+      if (createdNewLedger) db.fees.shift();
       return res.status(400).json({ error: 'Select a valid payment method (Bank Transfer, Cash (Bursary), POS, or Online Transfer)' });
     }
 
     const transactionReference = String(reference || `PCD-TXN-${Date.now().toString().slice(-6)}`).trim().toUpperCase();
     if (transactionReference.length < 3 || transactionReference.length > 80) {
+      if (createdNewLedger) db.fees.shift();
       return res.status(400).json({ error: 'A payment reference of 3 to 80 characters is required' });
     }
     const duplicateReference = db.fees.some((fee) =>
       (fee.payments || []).some((payment) => String(payment.transactionReference || '').trim().toUpperCase() === transactionReference)
     );
     if (duplicateReference) {
+      if (createdNewLedger) db.fees.shift();
       return res.status(409).json({ error: 'This payment reference has already been recorded' });
     }
 
     const paymentDateValue = String(paymentDate || new Date().toISOString().slice(0, 10));
     if (!/^\d{4}-\d{2}-\d{2}$/.test(paymentDateValue) || Number.isNaN(Date.parse(`${paymentDateValue}T00:00:00Z`))) {
+      if (createdNewLedger) db.fees.shift();
       return res.status(400).json({ error: 'Payment date must use YYYY-MM-DD format' });
     }
 
@@ -1320,6 +1494,7 @@ async function startServer() {
     const currentTotalPaid = Math.max(Number(ledger.totalPaid) || 0, historicalPaymentTotal);
     const balanceDue = Math.max(0, Number(ledger.totalPayable) - currentTotalPaid);
     if (amountPaid > balanceDue) {
+      if (createdNewLedger) db.fees.shift();
       return res.status(400).json({ error: `Payment exceeds outstanding balance of N${balanceDue.toLocaleString()}` });
     }
 
@@ -1350,13 +1525,30 @@ async function startServer() {
       recordedBy: user.name,
     };
 
+    const prevPayments = ledger.payments;
+    const prevTotalPaid = ledger.totalPaid;
+    const prevBalanceDue = ledger.balanceDue;
+    const prevStatus = ledger.status;
+
     ledger.payments = [...(ledger.payments || []), paymentEntry];
     ledger.totalPaid = currentTotalPaid + amountPaid;
     ledger.balanceDue = Math.max(0, ledger.totalPayable - ledger.totalPaid);
     ledger.status = ledger.balanceDue === 0 ? 'PAID' : 'PARTIAL';
 
-    saveDatabase(db);
     addAuditLog(user.email, user.role, 'FEE_PAYMENT_RECORDED', receiptNo, `Recorded payment of N${amountPaid} for ${ledger.studentName}`);
+    try {
+      await persistDatabase(db);
+    } catch {
+      if (createdNewLedger) {
+        db.fees.shift();
+      } else {
+        ledger.payments = prevPayments;
+        ledger.totalPaid = prevTotalPaid;
+        ledger.balanceDue = prevBalanceDue;
+        ledger.status = prevStatus;
+      }
+      return res.status(503).json({ error: 'Database unavailable. Payment was not recorded.' });
+    }
 
     res.status(201).json({ success: true, receipt: paymentEntry, updatedLedger: ledger });
   });
@@ -1372,7 +1564,7 @@ async function startServer() {
     res.json({ news: publishedNews });
   });
 
-  app.post('/api/news', (req, res) => {
+  app.post('/api/news', async (req, res) => {
     const user = requireRole(req, res, ['ADMIN', 'SUPER_ADMIN', 'PRINCIPAL']);
     if (!user) return;
 
@@ -1393,13 +1585,18 @@ async function startServer() {
     };
 
     db.news.unshift(newArticle);
-    saveDatabase(db);
     addAuditLog(user.email, user.role, 'NEWS_CREATED', newArticle.title, 'Created news article');
+    try {
+      await persistDatabase(db);
+    } catch {
+      db.news.shift();
+      return res.status(503).json({ error: 'Database unavailable. News article could not be published.' });
+    }
 
     res.status(201).json({ article: newArticle });
   });
 
-  app.delete('/api/news/:id', (req, res) => {
+  app.delete('/api/news/:id', async (req, res) => {
     const user = requireRole(req, res, ['ADMIN', 'SUPER_ADMIN', 'PRINCIPAL']);
     if (!user) return;
 
@@ -1407,8 +1604,13 @@ async function startServer() {
     const idx = db.news.findIndex((n) => n.id === id);
     if (idx >= 0) {
       const removed = db.news.splice(idx, 1)[0];
-      saveDatabase(db);
       addAuditLog(user.email, user.role, 'NEWS_DELETED', removed.title, 'Deleted news article');
+      try {
+        await persistDatabase(db);
+      } catch {
+        db.news.splice(idx, 0, removed);
+        return res.status(503).json({ error: 'Database unavailable. News deletion failed.' });
+      }
       return res.json({ success: true });
     }
     res.status(404).json({ error: 'Article not found' });
@@ -1424,7 +1626,7 @@ async function startServer() {
     res.json({ gallery: published });
   });
 
-  app.post('/api/gallery', (req, res) => {
+  app.post('/api/gallery', async (req, res) => {
     const user = requireRole(req, res, ['ADMIN', 'SUPER_ADMIN', 'PRINCIPAL']);
     if (!user) return;
 
@@ -1441,13 +1643,18 @@ async function startServer() {
     };
 
     db.gallery.unshift(newItem);
-    saveDatabase(db);
     addAuditLog(user.email, user.role, 'GALLERY_UPLOAD', newItem.title, 'Added new photo to gallery');
+    try {
+      await persistDatabase(db);
+    } catch {
+      db.gallery.shift();
+      return res.status(503).json({ error: 'Database unavailable. Gallery upload could not be saved.' });
+    }
 
     res.status(201).json({ item: newItem });
   });
 
-  app.delete('/api/gallery/:id', (req, res) => {
+  app.delete('/api/gallery/:id', async (req, res) => {
     const user = requireRole(req, res, ['ADMIN', 'SUPER_ADMIN', 'PRINCIPAL']);
     if (!user) return;
 
@@ -1455,15 +1662,20 @@ async function startServer() {
     const idx = db.gallery.findIndex((g) => g.id === id);
     if (idx >= 0) {
       const removed = db.gallery.splice(idx, 1)[0];
-      saveDatabase(db);
       addAuditLog(user.email, user.role, 'GALLERY_DELETED', removed.title, 'Removed photo from gallery');
+      try {
+        await persistDatabase(db);
+      } catch {
+        db.gallery.splice(idx, 0, removed);
+        return res.status(503).json({ error: 'Database unavailable. Gallery item deletion failed.' });
+      }
       return res.json({ success: true });
     }
     res.status(404).json({ error: 'Gallery item not found' });
   });
 
   // 9. Contact Inquiries API
-  app.post('/api/contact', publicFormRateLimit, (req, res) => {
+  app.post('/api/contact', publicFormRateLimit, async (req, res) => {
     const { name, email, phone, subject, message } = req.body;
     if (!name || !email || !message) {
       return res.status(400).json({ error: 'Name, email, and message are required' });
@@ -1481,7 +1693,12 @@ async function startServer() {
     };
 
     db.contactMessages.unshift(newMsg);
-    saveDatabase(db);
+    try {
+      await persistDatabase(db);
+    } catch {
+      db.contactMessages.shift();
+      return res.status(503).json({ error: 'Database unavailable. Contact message could not be saved.' });
+    }
 
     res.status(201).json({
       success: true,

@@ -40,9 +40,8 @@ export const INITIAL_USERS: User[] = [
     isActive: true,
     isDemo: false,
     tokenVersion: 0,
-    hasCustomPassword: true,
+    hasCustomPassword: false,
     mustChangePassword: false,
-    password: '$2b$12$1jkR/gIeueN2So/tHn47HOoo2dEw/u09o/YNBUpn52WkedAEei0dq',
     createdAt: '2025-01-01T00:00:00Z',
   },
 ];
