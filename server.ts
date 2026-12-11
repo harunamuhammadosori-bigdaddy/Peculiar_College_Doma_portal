@@ -49,11 +49,33 @@ import { createIpRateLimiter } from './src/server/rateLimit';
 
 dotenv.config();
 
+function sanitizeMongoUri(rawUri: string): string {
+  const trimmed = rawUri.trim();
+  if (!trimmed) return '';
+  const match = trimmed.match(/^(mongodb(?:\+srv)?:\/\/)([^/?#]+)([/?#].*)?$/i);
+  if (!match) return trimmed;
+  const [, scheme, authority, suffix = ''] = match;
+  const lastAt = authority.lastIndexOf('@');
+  if (lastAt <= 0) return trimmed;
+
+  const userinfo = authority.slice(0, lastAt);
+  const host = authority.slice(lastAt + 1);
+
+  const colonIdx = userinfo.indexOf(':');
+  if (colonIdx === -1) {
+    return `${scheme}${userinfo.replace(/@/g, '%40')}@${host}${suffix}`;
+  }
+  const username = userinfo.slice(0, colonIdx).replace(/@/g, '%40');
+  const password = userinfo.slice(colonIdx + 1).replace(/@/g, '%40');
+  return `${scheme}${username}:${password}@${host}${suffix}`;
+}
+
 const PORT = process.env.NODE_ENV === 'production'
   ? Number(process.env.PORT || 3000)
   : 3000;
 const DB_FILE = path.join(process.cwd(), '.data-store.json');
-const mongoUri = (process.env.MONGODB_URI || process.env.MONGODB_URL || '').trim();
+const mongoUri = sanitizeMongoUri(process.env.MONGODB_URI || process.env.MONGODB_URL || '');
+let useMongoDatabase = process.env.NODE_ENV === 'production';
 const jwtSecret = (process.env.JWT_SECRET && process.env.JWT_SECRET.length >= 32)
   ? process.env.JWT_SECRET
   : (process.env.JWT_SECRET ? process.env.JWT_SECRET.padEnd(32, '0') : randomBytes(32).toString('hex'));
@@ -128,7 +150,7 @@ function normalizeUsersState(users: User[]): boolean {
 
 function loadLocalBootstrapState(): DatabaseState {
   let state: DatabaseState | null = null;
-  if (!mongoUri && process.env.NODE_ENV !== 'production') {
+  if (process.env.NODE_ENV !== 'production') {
     try {
       if (fs.existsSync(DB_FILE)) {
         const raw = fs.readFileSync(DB_FILE, 'utf-8');
@@ -178,7 +200,7 @@ function writeLocalDatabaseSync(state: DatabaseState) {
 }
 
 async function persistDatabase(state: DatabaseState): Promise<void> {
-  if (mongoUri || process.env.NODE_ENV === 'production') {
+  if (useMongoDatabase || process.env.NODE_ENV === 'production') {
     if (mongoose.connection.readyState !== 1) {
       throw new Error('MongoDB connection is not active. Database write aborted.');
     }
@@ -194,7 +216,7 @@ async function persistDatabase(state: DatabaseState): Promise<void> {
 }
 
 function saveDatabase(state: DatabaseState) {
-  if (mongoUri || process.env.NODE_ENV === 'production') {
+  if (useMongoDatabase || process.env.NODE_ENV === 'production') {
     if (mongoose.connection.readyState === 1) {
       AppStateModel.updateOne(
         { key: 'pcd_main_state' },
@@ -294,33 +316,58 @@ async function startServer() {
   }
 
   if (mongoUri) {
-    mongoose.set('bufferCommands', false);
-    await mongoose.connect(mongoUri, {
-      serverSelectionTimeoutMS: 10000,
-    });
-    console.log('[MongoDB] Connected successfully to MongoDB Atlas cluster');
-
-    const doc = await AppStateModel.findOne({ key: 'pcd_main_state' });
-    if (doc && doc.data && typeof doc.data === 'object') {
-      const remote = doc.data as Partial<DatabaseState>;
-      if (Array.isArray(remote.users) && remote.users.length) db.users = remote.users;
-      if (Array.isArray(remote.students)) db.students = remote.students;
-      if (Array.isArray(remote.admissions)) db.admissions = remote.admissions;
-      if (Array.isArray(remote.results)) db.results = remote.results;
-      if (Array.isArray(remote.fees)) db.fees = remote.fees;
-      if (Array.isArray(remote.news) && remote.news.length) db.news = remote.news;
-      if (Array.isArray(remote.gallery) && remote.gallery.length) db.gallery = remote.gallery;
-      if (Array.isArray(remote.contactMessages)) db.contactMessages = remote.contactMessages;
-      if (Array.isArray(remote.auditLogs)) db.auditLogs = remote.auditLogs;
-
-      const updated = normalizeUsersState(db.users);
-      if (updated) {
-        await AppStateModel.updateOne({ key: 'pcd_main_state' }, { $set: { data: db } }, { upsert: true });
+    try {
+      if (/[<>]/.test(mongoUri.split('@').pop() || '')) {
+        throw new Error('Invalid MONGODB_URI: remove "<" and ">" brackets from around your database password and hostname in environment variables.');
       }
-      console.log('[MongoDB] Successfully hydrated active school records from MongoDB Atlas');
-    } else {
-      await AppStateModel.updateOne({ key: 'pcd_main_state' }, { $set: { data: db } }, { upsert: true });
-      console.log('[MongoDB] Initialized and seeded primary school state to MongoDB Atlas cluster');
+      mongoose.set('bufferCommands', false);
+      try {
+        await mongoose.connect(mongoUri, {
+          serverSelectionTimeoutMS: 10000,
+        });
+      } catch (connErr: any) {
+        if (connErr?.code === 'EBADNAME') {
+          throw new Error('Invalid MONGODB_URI hostname. Remove any "<" or ">" placeholder brackets and URL-encode special characters like "@" as "%40".');
+        }
+        if (connErr?.code === 8000 || connErr?.codeName === 'AtlasError') {
+          throw new Error('MongoDB Atlas rejected the database username or password. Verify your Database Access user password in Atlas and update MONGODB_URI.');
+        }
+        throw connErr;
+      }
+
+      useMongoDatabase = true;
+      console.log('[MongoDB] Connected successfully to MongoDB Atlas cluster');
+
+      const doc = await AppStateModel.findOne({ key: 'pcd_main_state' });
+      if (doc && doc.data && typeof doc.data === 'object') {
+        const remote = doc.data as Partial<DatabaseState>;
+        if (Array.isArray(remote.users) && remote.users.length) db.users = remote.users;
+        if (Array.isArray(remote.students)) db.students = remote.students;
+        if (Array.isArray(remote.admissions)) db.admissions = remote.admissions;
+        if (Array.isArray(remote.results)) db.results = remote.results;
+        if (Array.isArray(remote.fees)) db.fees = remote.fees;
+        if (Array.isArray(remote.news) && remote.news.length) db.news = remote.news;
+        if (Array.isArray(remote.gallery) && remote.gallery.length) db.gallery = remote.gallery;
+        if (Array.isArray(remote.contactMessages)) db.contactMessages = remote.contactMessages;
+        if (Array.isArray(remote.auditLogs)) db.auditLogs = remote.auditLogs;
+
+        const updated = normalizeUsersState(db.users);
+        if (updated) {
+          await AppStateModel.updateOne({ key: 'pcd_main_state' }, { $set: { data: db } }, { upsert: true });
+        }
+        console.log('[MongoDB] Successfully hydrated active school records from MongoDB Atlas');
+      } else {
+        await AppStateModel.updateOne({ key: 'pcd_main_state' }, { $set: { data: db } }, { upsert: true });
+        console.log('[MongoDB] Initialized and seeded primary school state to MongoDB Atlas cluster');
+      }
+    } catch (mongoStartupErr: any) {
+      if (process.env.NODE_ENV === 'production') {
+        throw mongoStartupErr;
+      }
+      useMongoDatabase = false;
+      console.warn('[MongoDB] Development connection unavailable; continuing with local dev store:', mongoStartupErr?.message || mongoStartupErr);
+      await mongoose.disconnect().catch(() => {});
+      writeLocalDatabaseSync(db);
     }
   }
 
