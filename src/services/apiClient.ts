@@ -313,10 +313,10 @@ export const ApiClient = {
     setStorageItem(STORAGE_KEYS.GALLERY, filtered);
   },
 
-  async getAuthSetupStatus(): Promise<{ needsSuperAdminSetup: boolean; adminEmail?: string; backendReachable: boolean }> {
+  async getAuthSetupStatus(): Promise<{ needsSuperAdminSetup: boolean; adminEmail?: string; backendReachable: boolean; statusError?: string }> {
     try {
       const res = await fetch(apiUrl('/api/auth/setup-status'));
-      const parsed = await parseResponseSafely<{ needsSuperAdminSetup?: boolean; adminEmail?: string }>(res);
+      const parsed = await parseResponseSafely<{ needsSuperAdminSetup?: boolean; adminEmail?: string; error?: string }>(res);
       if (parsed.ok && parsed.data) {
         return {
           needsSuperAdminSetup: Boolean(parsed.data.needsSuperAdminSetup),
@@ -324,7 +324,11 @@ export const ApiClient = {
           backendReachable: true,
         };
       }
-      return { needsSuperAdminSetup: false, backendReachable: false };
+      return {
+        needsSuperAdminSetup: false,
+        backendReachable: false,
+        statusError: parsed.data?.error || parsed.error,
+      };
     } catch {
       return { needsSuperAdminSetup: false, backendReachable: false };
     }
@@ -383,7 +387,7 @@ export const ApiClient = {
       throw new Error(parsed.data.error);
     }
     if (res.status === 404 || !parsed.data) {
-      throw new Error('Authentication API not found. Ensure api/[...path].ts and BACKEND_URL are configured on Vercel.');
+      throw new Error('Authentication API not found (404). Push the latest api/index.ts & vercel.json, verify BACKEND_URL is set on Vercel, and redeploy.');
     }
     throw new Error(parsed.error || 'Authentication server is currently unavailable.');
   },

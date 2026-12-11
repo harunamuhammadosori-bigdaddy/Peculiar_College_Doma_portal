@@ -21,17 +21,20 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose, onLogin
   const [isSetupMode, setIsSetupMode] = useState(false);
   const [setupEmailHint, setSetupEmailHint] = useState<string | undefined>(undefined);
   const [backendUnreachable, setBackendUnreachable] = useState(false);
+  const [backendNotice, setBackendNotice] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
     let cancelled = false;
     setError(null);
     setBackendUnreachable(false);
+    setBackendNotice(null);
 
     ApiClient.getAuthSetupStatus().then((status) => {
       if (cancelled) return;
       if (!status.backendReachable) {
         setBackendUnreachable(true);
+        setBackendNotice(status.statusError || null);
         setIsSetupMode(false);
         return;
       }
@@ -140,7 +143,11 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose, onLogin
               <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg flex items-start gap-2.5 text-xs text-amber-900">
                 <AlertCircle className="w-4 h-4 shrink-0 text-amber-600 mt-0.5" />
                 <span>
-                  Backend connection could not be reached. Ensure your Render server is awake and <code className="font-mono font-semibold">BACKEND_URL</code> is configured on Vercel.
+                  {backendNotice || (
+                    <>
+                      Backend connection could not be reached. Ensure your Render server is awake and <code className="font-mono font-semibold">BACKEND_URL</code> is configured on Vercel.
+                    </>
+                  )}
                 </span>
               </div>
             )}
