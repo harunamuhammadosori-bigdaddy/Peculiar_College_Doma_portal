@@ -197,34 +197,7 @@
       "status": "ACTIVE",
       "enrolledDate": "2025-01-08"
     }
-  ],
-  "admissions": [
-    {
-      "id": "PCD-2026-0001",
-      "firstName": "Ibrahim",
-      "middleName": "Oche",
-      "lastName": "Abubakar",
-      "gender": "Male",
-      "dateOfBirth": "2014-06-12",
-      "classApplying": "JSS 1",
-      "arm": "SECONDARY",
-      "previousSchool": "St. Patrick Primary School Doma",
-      "residentialAddress": "No 14 Angwan Tiv, Doma, Nasarawa State",
-      "stateOfOrigin": "Nasarawa",
-      "lga": "Doma",
-      "parentFullName": "Mallam Abubakar Oche",
-      "parentPhone": "08023456789",
-      "parentEmail": "abubakar.oche@gmail.com",
-      "relationship": "Father",
-      "parentOccupation": "Civil Servant",
-      "parentAddress": "No 14 Angwan Tiv, Doma, Nasarawa State",
-      "status": "ACCEPTED",
-      "submissionDate": "2026-02-10",
-      "reviewNotes": "Verified previous school results and birth certificate. Candidate accepted into JSS 1.",
-      "reviewedBy": "Admissions Officer",
-      "reviewedAt": "2026-02-14",
-      "interviewDate": "2026-02-18"
-    },
+  ]
     {
       "id": "PCD-2026-0002",
       "firstName": "Fatima",
