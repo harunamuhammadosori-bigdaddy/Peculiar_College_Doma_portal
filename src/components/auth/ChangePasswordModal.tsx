@@ -1,21 +1,25 @@
 import React, { useState } from 'react';
-import { Lock, ShieldCheck, X } from 'lucide-react';
+import { Lock, LogOut, ShieldCheck, X } from 'lucide-react';
 import { apiUrl } from '../../services/apiClient';
 import { UserRole } from '../../types';
 
 interface ChangePasswordModalProps {
   token: string;
   userRole?: UserRole;
+  userEmail?: string;
   onComplete: (newToken?: string) => void;
   onClose?: () => void;
+  onSignOut?: () => void;
   isVoluntary?: boolean;
 }
 
 export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
   token,
   userRole,
+  userEmail,
   onComplete,
   onClose,
+  onSignOut,
   isVoluntary = false,
 }) => {
   const minLength = userRole === 'STUDENT' ? 6 : 8;
@@ -68,17 +72,18 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
   return (
     <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-xs" role="dialog" aria-modal="true" aria-labelledby="password-change-title">
       <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-2xl p-6 space-y-5 relative">
-        {onClose && isVoluntary && (
+        {(isVoluntary ? onClose : onSignOut) && (
           <button
             type="button"
-            onClick={onClose}
+            onClick={isVoluntary ? onClose : onSignOut}
             className="absolute top-4 right-4 p-1.5 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100 transition-colors"
-            aria-label="Close modal"
+            aria-label={isVoluntary ? 'Close modal' : 'Sign out and return to login'}
+            title={isVoluntary ? 'Close' : 'Sign out and return to login'}
           >
             <X className="w-5 h-5" />
           </button>
         )}
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-3 pr-8">
           <div className="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-800 flex items-center justify-center shrink-0">
             <ShieldCheck className="w-5 h-5" />
           </div>
@@ -91,6 +96,11 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
                 ? 'Update your password to a private password of your choice.'
                 : 'A new private password is required before continuing.'}
             </p>
+            {userEmail && (
+              <p className="text-[11px] text-emerald-800 font-medium mt-0.5 truncate">
+                Account: {userEmail}
+              </p>
+            )}
           </div>
         </div>
 
@@ -140,7 +150,7 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
             />
           </label>
           <div className="pt-2 flex gap-2">
-            {onClose && isVoluntary && (
+            {isVoluntary && onClose && (
               <button
                 type="button"
                 onClick={onClose}
@@ -157,6 +167,16 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
               {isSaving ? 'Updating password...' : 'Update password'}
             </button>
           </div>
+          {!isVoluntary && onSignOut && (
+            <button
+              type="button"
+              onClick={onSignOut}
+              className="w-full px-4 py-2 border border-slate-300 hover:bg-slate-50 text-slate-700 font-semibold text-xs rounded-lg transition-colors flex items-center justify-center gap-1.5"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Sign Out / Back to Login</span>
+            </button>
+          )}
         </form>
       </div>
     </div>

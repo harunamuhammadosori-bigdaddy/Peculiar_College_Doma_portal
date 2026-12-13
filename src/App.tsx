@@ -337,8 +337,14 @@ export default function App() {
         <ChangePasswordModal
           token={authToken}
           userRole={currentUser?.role}
+          userEmail={currentUser?.email}
           isVoluntary={!currentUser?.mustChangePassword}
           onClose={() => setIsChangePasswordModalOpen(false)}
+          onSignOut={() => {
+            setIsChangePasswordModalOpen(false);
+            handleLogout();
+            setIsLoginModalOpen(true);
+          }}
           onComplete={(newToken) => {
             setIsChangePasswordModalOpen(false);
             if (newToken) {
