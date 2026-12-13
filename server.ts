@@ -161,7 +161,16 @@ function normalizeUsersState(users: User[]): boolean {
         adminUser.hasCustomPassword = true;
         adminUser.mustChangePassword = false;
         modified = true;
+        console.log('[Auth] Super Admin password synchronized from SUPER_ADMIN_PASSWORD.');
+      } else {
+        console.log('[Auth] Super Admin password already matches SUPER_ADMIN_PASSWORD.');
       }
+    } else {
+      console.log('[Auth] SUPER_ADMIN_PASSWORD not set; using password stored in database.');
+    }
+    const duplicates = users.filter((u) => u.id !== adminUser!.id && u.email.toLowerCase() === adminUser!.email.toLowerCase());
+    if (duplicates.length > 0) {
+      console.warn(`[Auth] Warning: found ${duplicates.length} duplicate user record(s) sharing the Super Admin email.`);
     }
   }
   return modified;
@@ -499,10 +508,11 @@ async function startServer() {
 
     const normalizedId = rawIdentifier.toLowerCase();
 
-    // 1. Try finding user directly by email or admissionNo
-    let user = db.users.find(
+    // 1. Try finding user directly by email or admissionNo (prefer SUPER_ADMIN if duplicates exist)
+    const directMatches = db.users.filter(
       (u) => u.email.toLowerCase() === normalizedId || (u.admissionNo && u.admissionNo.toLowerCase() === normalizedId)
     );
+    let user = directMatches.find((u) => u.role === 'SUPER_ADMIN') || directMatches[0];
 
     // Check if identifier directly matches a student whose status is suspended or deactivated
     const directStudentMatch = db.students.find(
