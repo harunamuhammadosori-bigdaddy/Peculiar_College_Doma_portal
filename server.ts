@@ -575,6 +575,11 @@ async function startServer() {
     }
 
     if (!user || !verifyAccountPassword(user, password, allowDemoCredentials)) {
+      if (!user) {
+        console.warn('[Auth] Login failed: no account matched the supplied identifier.');
+      } else {
+        console.warn(`[Auth] Login failed: password mismatch for role=${user.role} (isActive=${user.isActive !== false}, isDemo=${user.isDemo === true}).`);
+      }
       const errorMessage =
         user?.role === 'STUDENT'
           ? 'Invalid credentials. (Note: Student default password is your registered parent phone number).'

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { User } from '../../types';
 import { SchoolLogo } from '../SchoolLogo';
-import { X, Lock, Mail, AlertCircle, ArrowRight, ShieldCheck, KeyRound, HelpCircle } from 'lucide-react';
+import { X, Lock, Mail, AlertCircle, ArrowRight, ShieldCheck, KeyRound, HelpCircle, Eye, EyeOff } from 'lucide-react';
 import { ApiClient } from '../../services/apiClient';
 import { ForgotPasswordModal } from './ForgotPasswordModal';
 
@@ -22,6 +22,9 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose, onLogin
   const [setupEmailHint, setSetupEmailHint] = useState<string | undefined>(undefined);
   const [backendUnreachable, setBackendUnreachable] = useState(false);
   const [backendNotice, setBackendNotice] = useState<string | null>(null);
+  const [showPassword, setShowPassword] = useState(false);
+  const [showSetupPassword, setShowSetupPassword] = useState(false);
+  const [showSetupConfirmPassword, setShowSetupConfirmPassword] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -192,14 +195,24 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose, onLogin
                   <div className="relative">
                     <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
                     <input
-                      type="password"
+                      type={showSetupPassword ? 'text' : 'password'}
                       required
                       minLength={8}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="Minimum 8 characters"
-                      className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-emerald-600 focus:bg-white transition-all"
+                      className="w-full pl-9 pr-16 py-2 text-sm bg-slate-50 border border-slate-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-emerald-600 focus:bg-white transition-all"
                     />
+                    <button
+                      type="button"
+                      onClick={() => setShowSetupPassword((prev) => !prev)}
+                      aria-label={showSetupPassword ? 'Hide password' : 'View password'}
+                      title={showSetupPassword ? 'Hide password' : 'View password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 inline-flex items-center gap-1 px-1.5 py-1 text-[11px] font-semibold text-slate-500 hover:text-emerald-800 rounded transition-colors"
+                    >
+                      {showSetupPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      <span>{showSetupPassword ? 'Hide' : 'View'}</span>
+                    </button>
                   </div>
                 </div>
 
@@ -210,14 +223,24 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose, onLogin
                   <div className="relative">
                     <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
                     <input
-                      type="password"
+                      type={showSetupConfirmPassword ? 'text' : 'password'}
                       required
                       minLength={8}
                       value={confirmPassword}
                       onChange={(e) => setConfirmPassword(e.target.value)}
                       placeholder="Re-enter password"
-                      className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-emerald-600 focus:bg-white transition-all"
+                      className="w-full pl-9 pr-16 py-2 text-sm bg-slate-50 border border-slate-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-emerald-600 focus:bg-white transition-all"
                     />
+                    <button
+                      type="button"
+                      onClick={() => setShowSetupConfirmPassword((prev) => !prev)}
+                      aria-label={showSetupConfirmPassword ? 'Hide confirm password' : 'View confirm password'}
+                      title={showSetupConfirmPassword ? 'Hide confirm password' : 'View confirm password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 inline-flex items-center gap-1 px-1.5 py-1 text-[11px] font-semibold text-slate-500 hover:text-emerald-800 rounded transition-colors"
+                    >
+                      {showSetupConfirmPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      <span>{showSetupConfirmPassword ? 'Hide' : 'View'}</span>
+                    </button>
                   </div>
                 </div>
 
@@ -287,13 +310,23 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose, onLogin
                   <div className="relative">
                     <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
                     <input
-                      type="password"
+                      type={showPassword ? 'text' : 'password'}
                       required
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="••••••••"
-                      className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-emerald-600 focus:bg-white transition-all"
+                      className="w-full pl-9 pr-16 py-2 text-sm bg-slate-50 border border-slate-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-emerald-600 focus:bg-white transition-all"
                     />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      aria-label={showPassword ? 'Hide password' : 'View password'}
+                      title={showPassword ? 'Hide password' : 'View password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 inline-flex items-center gap-1 px-1.5 py-1 text-[11px] font-semibold text-slate-500 hover:text-emerald-800 rounded transition-colors"
+                    >
+                      {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      <span>{showPassword ? 'Hide' : 'View'}</span>
+                    </button>
                   </div>
                   <div className="mt-1.5 p-2 bg-emerald-50 rounded-lg border border-emerald-100 flex items-center gap-1.5 text-[11px] text-emerald-900">
                     <HelpCircle className="w-3.5 h-3.5 text-emerald-700 shrink-0" />

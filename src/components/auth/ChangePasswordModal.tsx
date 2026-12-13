@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Lock, LogOut, ShieldCheck, X } from 'lucide-react';
+import { Eye, EyeOff, Lock, LogOut, ShieldCheck, X } from 'lucide-react';
 import { apiUrl } from '../../services/apiClient';
 import { UserRole } from '../../types';
 
@@ -29,6 +29,9 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+  const [showCurrent, setShowCurrent] = useState(false);
+  const [showNew, setShowNew] = useState(false);
+  const [showConfirm, setShowConfirm] = useState(false);
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -114,40 +117,76 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
               <Lock className="absolute left-3 top-3 w-4 h-4 text-slate-400" />
               <input
                 required
-                type="password"
+                type={showCurrent ? 'text' : 'password'}
                 autoComplete="current-password"
                 value={currentPassword}
                 onChange={(event) => setCurrentPassword(event.target.value)}
                 placeholder="Enter current password or your phone number"
-                className="w-full pl-9 pr-3 py-2.5 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                className="w-full pl-9 pr-16 py-2.5 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-700"
               />
+              <button
+                type="button"
+                onClick={() => setShowCurrent((prev) => !prev)}
+                aria-label={showCurrent ? 'Hide current password' : 'View current password'}
+                title={showCurrent ? 'Hide password' : 'View password'}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 inline-flex items-center gap-1 px-1.5 py-1 text-[11px] font-semibold text-slate-500 hover:text-emerald-800 rounded transition-colors"
+              >
+                {showCurrent ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                <span>{showCurrent ? 'Hide' : 'View'}</span>
+              </button>
             </span>
           </label>
           <label className="block text-xs font-semibold text-slate-700">
             New password ({minLength} characters minimum)
-            <input
-              required
-              minLength={minLength}
-              type="password"
-              autoComplete="new-password"
-              value={newPassword}
-              onChange={(event) => setNewPassword(event.target.value)}
-              placeholder="Enter new strong password"
-              className="mt-1 w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-700"
-            />
+            <span className="relative block mt-1">
+              <Lock className="absolute left-3 top-3 w-4 h-4 text-slate-400" />
+              <input
+                required
+                minLength={minLength}
+                type={showNew ? 'text' : 'password'}
+                autoComplete="new-password"
+                value={newPassword}
+                onChange={(event) => setNewPassword(event.target.value)}
+                placeholder="Enter new strong password"
+                className="w-full pl-9 pr-16 py-2.5 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-700"
+              />
+              <button
+                type="button"
+                onClick={() => setShowNew((prev) => !prev)}
+                aria-label={showNew ? 'Hide new password' : 'View new password'}
+                title={showNew ? 'Hide password' : 'View password'}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 inline-flex items-center gap-1 px-1.5 py-1 text-[11px] font-semibold text-slate-500 hover:text-emerald-800 rounded transition-colors"
+              >
+                {showNew ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                <span>{showNew ? 'Hide' : 'View'}</span>
+              </button>
+            </span>
           </label>
           <label className="block text-xs font-semibold text-slate-700">
             Confirm new password
-            <input
-              required
-              minLength={minLength}
-              type="password"
-              autoComplete="new-password"
-              value={confirmPassword}
-              onChange={(event) => setConfirmPassword(event.target.value)}
-              placeholder="Re-enter new password"
-              className="mt-1 w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-700"
-            />
+            <span className="relative block mt-1">
+              <Lock className="absolute left-3 top-3 w-4 h-4 text-slate-400" />
+              <input
+                required
+                minLength={minLength}
+                type={showConfirm ? 'text' : 'password'}
+                autoComplete="new-password"
+                value={confirmPassword}
+                onChange={(event) => setConfirmPassword(event.target.value)}
+                placeholder="Re-enter new password"
+                className="w-full pl-9 pr-16 py-2.5 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-700"
+              />
+              <button
+                type="button"
+                onClick={() => setShowConfirm((prev) => !prev)}
+                aria-label={showConfirm ? 'Hide confirm password' : 'View confirm password'}
+                title={showConfirm ? 'Hide password' : 'View password'}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 inline-flex items-center gap-1 px-1.5 py-1 text-[11px] font-semibold text-slate-500 hover:text-emerald-800 rounded transition-colors"
+              >
+                {showConfirm ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                <span>{showConfirm ? 'Hide' : 'View'}</span>
+              </button>
+            </span>
           </label>
           <div className="pt-2 flex gap-2">
             {isVoluntary && onClose && (
