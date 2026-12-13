@@ -144,6 +144,17 @@ export function verifyAccountPassword(
   if (user.isDemo === true) return false;
   if (isSharedPassword(password)) return false;
 
+  // Before first password change, non-super-admin accounts awaiting setup may verify with their enrolled phone number
+  if (
+    user.role !== 'SUPER_ADMIN' &&
+    user.hasCustomPassword === false &&
+    user.mustChangePassword === true &&
+    user.phone &&
+    isPhoneNumberMatch(password, user.phone)
+  ) {
+    return true;
+  }
+
   if (isBcryptHash(user.password)) return bcrypt.compareSync(password, user.password);
   if (typeof user.password !== 'string' || isSharedPassword(user.password)) return false;
   return password === user.password;

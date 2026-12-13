@@ -106,3 +106,33 @@ test('temporary-password accounts may only access password-change and session en
   assert.equal(canUseProtectedRoute(temporaryAccount, '/api/auth/me'), true);
   assert.equal(canUseProtectedRoute(temporaryAccount, '/api/students'), false);
 });
+
+test('staff phone number works as default password until changed and never for Super Admin', () => {
+  const enrolledStaff: User = {
+    ...teacher,
+    phone: '08012345678',
+    password: hashPassword('08012345678'),
+    hasCustomPassword: false,
+    mustChangePassword: true,
+  };
+  assert.equal(verifyAccountPassword(enrolledStaff, '08012345678', false), true);
+  assert.equal(verifyAccountPassword(enrolledStaff, '+234 801 234 5678', false), true);
+  assert.equal(verifyAccountPassword(enrolledStaff, 'wrong-number', false), false);
+
+  const updatedStaff: User = {
+    ...enrolledStaff,
+    password: hashPassword('NewPrivatePass1!'),
+    hasCustomPassword: true,
+    mustChangePassword: false,
+  };
+  assert.equal(verifyAccountPassword(updatedStaff, '08012345678', false), false);
+  assert.equal(verifyAccountPassword(updatedStaff, 'NewPrivatePass1!', false), true);
+
+  const superAdminWithPhone: User = {
+    ...superAdmin,
+    phone: '08099998888',
+    password: hashPassword('StrongAdminSecret!'),
+    hasCustomPassword: false,
+  };
+  assert.equal(verifyAccountPassword(superAdminWithPhone, '08099998888', false), false);
+});

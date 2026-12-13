@@ -298,7 +298,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose, onLogin
                   <div className="mt-1.5 p-2 bg-emerald-50 rounded-lg border border-emerald-100 flex items-center gap-1.5 text-[11px] text-emerald-900">
                     <HelpCircle className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
                     <span>
-                      <strong>Student Notice:</strong> Your default password is your <strong>Parent's Phone Number</strong>.
+                      <strong>Default Password:</strong> Staff, users, and students should use their <strong>enrolled phone number</strong> (parent&apos;s phone for students) on first sign-in, then set a new password.
                     </span>
                   </div>
                 </div>

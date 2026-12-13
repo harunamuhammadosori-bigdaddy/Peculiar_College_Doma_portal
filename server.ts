@@ -40,6 +40,7 @@ import {
   canUseProtectedRoute,
   hashPassword,
   isBcryptHash,
+  isPhoneNumberMatch,
   isSharedPassword,
   issueVersionedSessionToken,
   markSeedDemoUsers,
@@ -539,7 +540,9 @@ async function startServer() {
       const errorMessage =
         user?.role === 'STUDENT'
           ? 'Invalid credentials. (Note: Student default password is your registered parent phone number).'
-          : 'Invalid email/admission number or password credentials';
+          : user && user.role !== 'SUPER_ADMIN' && user.hasCustomPassword === false
+            ? 'Invalid credentials. (Note: Use your enrolled phone number as your default password before changing it).'
+            : 'Invalid email/admission number or password credentials';
       return res.status(401).json({ error: errorMessage });
     }
 
@@ -764,6 +767,9 @@ async function startServer() {
     if (newPassword.length < minLength || newPassword === currentPassword) {
       return res.status(400).json({ error: `Choose a different password with at least ${minLength} characters` });
     }
+    if (user.role !== 'SUPER_ADMIN' && user.phone && isPhoneNumberMatch(newPassword, user.phone)) {
+      return res.status(400).json({ error: 'Your new password must be different from your enrolled phone number.' });
+    }
     const prevPassword = user.password;
     const prevHasCustom = user.hasCustomPassword;
     const prevMustChange = user.mustChangePassword;
@@ -782,7 +788,8 @@ async function startServer() {
       user.tokenVersion = prevVersion;
       return res.status(503).json({ error: 'Database unavailable. Password change could not be saved.' });
     }
-    res.json({ success: true, message: 'Password changed. Sign in again to continue.' });
+    const newToken = issueVersionedSessionToken(user.id, jwtSecret, user.tokenVersion);
+    res.json({ success: true, token: newToken, message: 'Password updated successfully.' });
   });
 
   app.get('/api/users', (req, res) => {
@@ -824,19 +831,26 @@ async function startServer() {
       return res.status(400).json({ error: 'One or more assigned classes are invalid' });
     }
 
-    const temporaryPassword = randomBytes(24).toString('base64url');
+    const phone = typeof data.phone === 'string' ? data.phone.trim().slice(0, 40) : '';
+    const phoneDigits = phone.replace(/\D/g, '');
+    if (!phone || phoneDigits.length < 6) {
+      return res.status(400).json({ error: 'A valid phone number (at least 6 digits) is required; it serves as the default password until changed.' });
+    }
+
+    const defaultPassword = phone;
     const account: User = {
       id: `usr-${randomUUID()}`,
       name,
       email,
       role: data.role,
-      phone: typeof data.phone === 'string' ? data.phone.trim().slice(0, 40) : '',
-      password: hashPassword(temporaryPassword),
+      phone,
+      password: hashPassword(defaultPassword),
       linkedStudentIds,
       assignedClasses,
       isActive: true,
       isDemo: false,
       tokenVersion: 0,
+      hasCustomPassword: false,
       mustChangePassword: true,
       createdAt: new Date().toISOString(),
     };
@@ -849,7 +863,7 @@ async function startServer() {
       return res.status(503).json({ error: 'Database unavailable. Account creation failed and was not saved.' });
     }
     const { password: _password, ...safeAccount } = account;
-    res.status(201).json({ account: safeAccount, temporaryPassword });
+    res.status(201).json({ account: safeAccount, defaultPassword, temporaryPassword: defaultPassword });
   });
 
   app.patch('/api/users/:id/status', async (req, res) => {
@@ -1119,6 +1133,9 @@ async function startServer() {
     if (!firstName || !lastName || !parentName || !parentPhone || !schoolClass) {
       return res.status(400).json({ error: 'Student name, guardian contact, and a valid class are required' });
     }
+    if (parentPhone.replace(/\D/g, '').length < 6) {
+      return res.status(400).json({ error: 'Enter a valid guardian phone number (at least 6 digits); it serves as the student default password.' });
+    }
     if (db.students.some((student) => student.admissionNo.toUpperCase() === admissionNo)) {
       return res.status(409).json({ error: 'Admission number already exists' });
     }
@@ -1159,7 +1176,7 @@ async function startServer() {
       return res.status(409).json({ error: 'An account already uses the generated student email; resolve the account conflict first' });
     }
 
-    let temporaryPassword: string | undefined;
+    let defaultPassword: string | undefined;
     let createdPortalUser = false;
     db.students.unshift(newStudent);
     if (parentAccount) {
@@ -1169,14 +1186,15 @@ async function startServer() {
       existingPortalUser.linkedStudentIds = Array.from(new Set([...(existingPortalUser.linkedStudentIds || []), newStudent.id]));
       existingPortalUser.name = `${newStudent.firstName} ${newStudent.lastName}`;
       existingPortalUser.phone = newStudent.parentPhone;
-      if (!existingPortalUser.password) {
-        temporaryPassword = randomBytes(24).toString('base64url');
-        existingPortalUser.password = hashPassword(temporaryPassword);
+      if (!existingPortalUser.password && existingPortalUser.hasCustomPassword !== true) {
+        defaultPassword = newStudent.parentPhone;
+        existingPortalUser.password = hashPassword(defaultPassword);
+        existingPortalUser.hasCustomPassword = false;
         existingPortalUser.mustChangePassword = true;
       }
       if (parentId) existingPortalUser.linkedStudentIds = Array.from(new Set([...(existingPortalUser.linkedStudentIds || []), newStudent.id]));
     } else {
-      temporaryPassword = randomBytes(24).toString('base64url');
+      defaultPassword = newStudent.parentPhone;
       createdPortalUser = true;
       db.users.unshift({
         id: `usr-student-${randomUUID()}`,
@@ -1184,10 +1202,11 @@ async function startServer() {
         name: `${newStudent.firstName} ${newStudent.lastName}`,
         role: 'STUDENT',
         phone: newStudent.parentPhone,
-        password: hashPassword(temporaryPassword),
+        password: hashPassword(defaultPassword),
         linkedStudentIds: [newStudent.id],
         isActive: true,
         isDemo: false,
+        hasCustomPassword: false,
         mustChangePassword: true,
         createdAt: new Date().toISOString(),
       });
@@ -1202,7 +1221,10 @@ async function startServer() {
       return res.status(503).json({ error: 'Database unavailable. Student enrollment could not be saved.' });
     }
 
-    res.status(201).json({ student: newStudent, studentPortal: { email: generatedEmail, temporaryPassword } });
+    res.status(201).json({
+      student: newStudent,
+      studentPortal: { email: generatedEmail, defaultPassword, temporaryPassword: defaultPassword },
+    });
   });
 
   // 4b. Update Student Status (Active, Deactivated, Suspended)

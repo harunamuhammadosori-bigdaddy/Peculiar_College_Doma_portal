@@ -412,8 +412,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         ApiClient.addStudent(fallbackStudent);
       }
 
-      if (!editingStudent && parsed.data?.studentPortal?.temporaryPassword) {
-        setStudentPortalCredentials(parsed.data.studentPortal);
+      const stuDefaultPassword =
+        parsed.data?.studentPortal?.defaultPassword || parsed.data?.studentPortal?.temporaryPassword;
+      if (!editingStudent && stuDefaultPassword) {
+        setStudentPortalCredentials({
+          email: parsed.data.studentPortal.email,
+          password: stuDefaultPassword,
+        });
       }
       setShowNewStudentModal(false);
       setEditingStudent(null);
@@ -524,7 +529,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setShowNewAccountModal(false);
       setTemporaryAccountCredentials({
         email: parsed.data.account.email,
-        password: parsed.data.temporaryPassword,
+        password: parsed.data.defaultPassword || parsed.data.temporaryPassword,
       });
       setNewAccountData({ name: '', email: '', phone: '', role: 'TEACHER', linkedStudentIds: [], assignedClasses: [] });
       await refreshAccounts();
@@ -1815,10 +1820,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-950/70" role="dialog" aria-modal="true" aria-labelledby="student-credentials-title">
               <div className="w-full max-w-md bg-white p-6 rounded-xl border border-slate-200 space-y-4">
                 <h4 id="student-credentials-title" className="text-base font-bold text-slate-900">Student portal credentials</h4>
-                <p className="text-xs text-slate-600">Share this temporary password with the student or guardian. It is shown once and must be changed after sign-in.</p>
+                <p className="text-xs text-slate-600">The default password is the parent&apos;s enrolled phone number. The student must change it to a private password after signing in.</p>
                 <div className="space-y-2 text-sm">
                   <p><span className="font-semibold">Email:</span> {studentPortalCredentials.email}</p>
-                  <p><span className="font-semibold">Temporary password:</span> <code className="select-all">{studentPortalCredentials.password}</code></p>
+                  <p><span className="font-semibold">Default password (parent phone):</span> <code className="select-all font-mono font-semibold text-emerald-800">{studentPortalCredentials.password}</code></p>
                 </div>
                 <button onClick={() => setStudentPortalCredentials(null)} className="w-full px-4 py-2 bg-emerald-800 text-white font-bold text-xs rounded-lg">Done</button>
               </div>
@@ -2940,8 +2945,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <label className="block text-xs font-semibold text-slate-700">Email
                     <input required type="email" maxLength={254} value={newAccountData.email} onChange={(event) => setNewAccountData({ ...newAccountData, email: event.target.value })} className="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg" />
                   </label>
-                  <label className="block text-xs font-semibold text-slate-700">Phone
-                    <input type="tel" maxLength={40} value={newAccountData.phone} onChange={(event) => setNewAccountData({ ...newAccountData, phone: event.target.value })} className="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg" />
+                  <label className="block text-xs font-semibold text-slate-700">Phone * <span className="text-[11px] text-emerald-700 font-medium">(Default password until changed)</span>
+                    <input required type="tel" maxLength={40} placeholder="e.g. 08012345678" value={newAccountData.phone} onChange={(event) => setNewAccountData({ ...newAccountData, phone: event.target.value })} className="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg" />
                   </label>
                   <label className="block text-xs font-semibold text-slate-700">Role
                     <select value={newAccountData.role} onChange={(event) => setNewAccountData({ ...newAccountData, role: event.target.value as typeof newAccountData.role })} className="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg">
@@ -2974,10 +2979,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           {temporaryAccountCredentials && (
             <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-950/70" role="dialog" aria-modal="true" aria-labelledby="temporary-account-title">
               <div className="w-full max-w-md bg-white p-6 rounded-xl border border-slate-200 space-y-4">
-                <h4 id="temporary-account-title" className="font-bold text-slate-900">Temporary sign-in password</h4>
-                <p className="text-xs text-slate-600">Copy this password now and deliver it securely. It is shown once; the account must change it after signing in.</p>
+                <h4 id="temporary-account-title" className="font-bold text-slate-900">Account created — default sign-in</h4>
+                <p className="text-xs text-slate-600">The user&apos;s enrolled phone number is set as their default password. They should enter it when signing in and changing to a new private password.</p>
                 <p className="text-sm"><strong>Email:</strong> {temporaryAccountCredentials.email}</p>
-                <p className="text-sm"><strong>Password:</strong> <code className="select-all">{temporaryAccountCredentials.password}</code></p>
+                <p className="text-sm"><strong>Default Password (Phone):</strong> <code className="select-all font-mono font-semibold text-emerald-800">{temporaryAccountCredentials.password}</code></p>
                 <button onClick={() => setTemporaryAccountCredentials(null)} className="w-full px-4 py-2 bg-emerald-800 text-white font-bold text-xs rounded-lg">Done</button>
               </div>
             </div>

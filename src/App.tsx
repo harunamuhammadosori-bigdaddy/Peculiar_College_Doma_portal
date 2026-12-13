@@ -336,10 +336,15 @@ export default function App() {
       {(currentUser?.mustChangePassword || isChangePasswordModalOpen) && authToken && (
         <ChangePasswordModal
           token={authToken}
+          userRole={currentUser?.role}
           isVoluntary={!currentUser?.mustChangePassword}
           onClose={() => setIsChangePasswordModalOpen(false)}
-          onComplete={() => {
+          onComplete={(newToken) => {
             setIsChangePasswordModalOpen(false);
+            if (newToken) {
+              setAuthToken(newToken);
+              localStorage.setItem('pcd_token', newToken);
+            }
             if (currentUser) {
               const updated = { ...currentUser, mustChangePassword: false, hasCustomPassword: true };
               setCurrentUser(updated);

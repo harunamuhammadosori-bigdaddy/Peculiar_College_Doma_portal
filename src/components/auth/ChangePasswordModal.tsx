@@ -1,20 +1,24 @@
 import React, { useState } from 'react';
 import { Lock, ShieldCheck, X } from 'lucide-react';
 import { apiUrl } from '../../services/apiClient';
+import { UserRole } from '../../types';
 
 interface ChangePasswordModalProps {
   token: string;
-  onComplete: () => void;
+  userRole?: UserRole;
+  onComplete: (newToken?: string) => void;
   onClose?: () => void;
   isVoluntary?: boolean;
 }
 
 export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
   token,
+  userRole,
   onComplete,
   onClose,
   isVoluntary = false,
 }) => {
+  const minLength = userRole === 'STUDENT' ? 6 : 8;
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -26,8 +30,8 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
     event.preventDefault();
     setError('');
     setSuccess('');
-    if (newPassword.length < 6) {
-      setError('The new password must be at least 6 characters long.');
+    if (newPassword.length < minLength) {
+      setError(`The new password must be at least ${minLength} characters long.`);
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -42,15 +46,17 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
         body: JSON.stringify({ currentPassword, newPassword }),
       });
       const contentType = response.headers.get('content-type') || '';
+      let newToken: string | undefined;
       if (contentType.includes('application/json')) {
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || 'Unable to change password.');
+        if (typeof data.token === 'string' && data.token) newToken = data.token;
       } else if (!response.ok) {
         throw new Error(`Unable to change password (server returned ${response.status}).`);
       }
       setSuccess('Password updated successfully!');
       setTimeout(() => {
-        onComplete();
+        onComplete(newToken);
       }, 900);
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : 'Unable to complete password update.');
@@ -83,7 +89,7 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
             <p className="text-xs text-slate-500">
               {isVoluntary
                 ? 'Update your password to a private password of your choice.'
-                : 'A new password is required before continuing.'}
+                : 'A new private password is required before continuing.'}
             </p>
           </div>
         </div>
@@ -93,7 +99,7 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
 
         <form onSubmit={handleSubmit} className="space-y-3.5">
           <label className="block text-xs font-semibold text-slate-700">
-            Current or default password (Parent Phone for students)
+            Current or default password (enrolled phone number)
             <span className="relative block mt-1">
               <Lock className="absolute left-3 top-3 w-4 h-4 text-slate-400" />
               <input
@@ -102,16 +108,16 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
                 autoComplete="current-password"
                 value={currentPassword}
                 onChange={(event) => setCurrentPassword(event.target.value)}
-                placeholder="Enter current password or parent phone"
+                placeholder="Enter current password or your phone number"
                 className="w-full pl-9 pr-3 py-2.5 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-700"
               />
             </span>
           </label>
           <label className="block text-xs font-semibold text-slate-700">
-            New password (6 characters minimum)
+            New password ({minLength} characters minimum)
             <input
               required
-              minLength={6}
+              minLength={minLength}
               type="password"
               autoComplete="new-password"
               value={newPassword}
@@ -124,7 +130,7 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
             Confirm new password
             <input
               required
-              minLength={6}
+              minLength={minLength}
               type="password"
               autoComplete="new-password"
               value={confirmPassword}
