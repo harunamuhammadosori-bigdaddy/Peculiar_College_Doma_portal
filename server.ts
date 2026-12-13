@@ -1,7 +1,7 @@
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI } from '@google/genai';
 import dotenv from 'dotenv';
@@ -47,6 +47,13 @@ import {
   verifyAccountPassword,
 } from './src/server/authSecurity';
 import { createIpRateLimiter } from './src/server/rateLimit';
+import { sendOtpSms, isSmsGatewayConfigured } from './src/server/smsService';
+import {
+  isEmailGatewayConfigured,
+  isValidEmailAddress,
+  maskEmailAddress,
+  sendOtpEmail,
+} from './src/server/emailService';
 
 dotenv.config();
 
@@ -127,8 +134,17 @@ function normalizeUsersState(users: User[]): boolean {
   }
   if (adminUser) {
     const configuredEmail = (process.env.SUPER_ADMIN_EMAIL || '').trim().toLowerCase();
-    if (configuredEmail && adminUser.email.toLowerCase() !== configuredEmail) {
-      adminUser.email = configuredEmail;
+    if (configuredEmail) {
+      if (!isValidEmailAddress(configuredEmail)) {
+        console.warn('[Auth] Ignoring invalid SUPER_ADMIN_EMAIL environment variable (expected an email address).');
+      } else if (adminUser.email.toLowerCase() !== configuredEmail) {
+        adminUser.email = configuredEmail;
+        modified = true;
+      }
+    }
+    if (!isValidEmailAddress(adminUser.email) && INITIAL_USERS[0]?.email && isValidEmailAddress(INITIAL_USERS[0].email)) {
+      console.warn('[Auth] Recovering corrupted Super Admin email back to default registered email.');
+      adminUser.email = INITIAL_USERS[0].email.trim().toLowerCase();
       modified = true;
     }
     if (adminUser.isDemo !== false || adminUser.isActive === false) {
@@ -138,7 +154,9 @@ function normalizeUsersState(users: User[]): boolean {
     }
     const configuredPass = (process.env.SUPER_ADMIN_PASSWORD || '').trim();
     if (configuredPass) {
-      if (!adminUser.password || !isBcryptHash(adminUser.password) || !verifyAccountPassword(adminUser, configuredPass, false)) {
+      if (isSharedPassword(configuredPass)) {
+        console.warn('[Auth] SUPER_ADMIN_PASSWORD cannot be a blocked legacy default password. Choose a unique private password.');
+      } else if (!adminUser.password || !isBcryptHash(adminUser.password) || !verifyAccountPassword(adminUser, configuredPass, false)) {
         adminUser.password = hashPassword(configuredPass);
         adminUser.hasCustomPassword = true;
         adminUser.mustChangePassword = false;
@@ -385,15 +403,25 @@ async function startServer() {
     });
   });
 
-  // OTP Store for student password resets
+  // OTP Store for password resets (stores SHA-256 hash only, never plaintext OTP)
   interface PasswordResetOtp {
-    otp: string;
+    otpHash: string;
     expiresAt: number;
+    attempts: number;
     userId: string;
     studentName: string;
-    parentPhone: string;
+    parentPhone?: string;
+    deliveryEmail?: string;
+    role: UserRole;
+    indexKeys: string[];
   }
   const passwordResetOtps = new Map<string, PasswordResetOtp>();
+  const hashOtpCode = (code: string) => createHash('sha256').update(code).digest('hex');
+  const clearOtpRecord = (record: PasswordResetOtp) => {
+    for (const key of record.indexKeys) {
+      passwordResetOtps.delete(key);
+    }
+  };
 
   // 2. Authentication routes
   app.get('/api/auth/setup-status', (_req, res) => {
@@ -573,24 +601,29 @@ async function startServer() {
     });
   });
 
-  // Request OTP for student password reset via parent phone
-  app.post('/api/auth/forgot-password/request-otp', publicFormRateLimit, (req, res) => {
-    const rawId = (req.body.identifier || req.body.email || '').trim();
+  // Request OTP for password reset (sends via Email first, or SMS if SMS is configured later)
+  app.post('/api/auth/forgot-password/request-otp', publicFormRateLimit, async (req, res) => {
+    const rawId = typeof (req.body?.identifier || req.body?.email) === 'string'
+      ? (req.body.identifier || req.body.email).trim()
+      : '';
     if (!rawId) {
-      return res.status(400).json({ error: 'Please enter your school email or student admission number' });
+      return res.status(400).json({ error: 'Please enter your registered email address or student admission number' });
     }
 
     const normalized = rawId.toLowerCase();
 
-    // Find student by admissionNo, student ID, or user email
+    // Find student by admissionNo, student ID, or parentEmail, or user by email / admissionNo
     let student = db.students.find(
-      (s) => s.admissionNo.toLowerCase() === normalized || s.id.toLowerCase() === normalized
+      (s) =>
+        s.admissionNo.toLowerCase() === normalized ||
+        s.id.toLowerCase() === normalized ||
+        (s.parentEmail && s.parentEmail.toLowerCase() === normalized)
     );
     let user = db.users.find(
       (u) => u.email.toLowerCase() === normalized || (u.admissionNo && u.admissionNo.toLowerCase() === normalized)
     );
 
-    if (!student && user) {
+    if (!student && user && user.role === 'STUDENT') {
       student = db.students.find((s) => (user?.linkedStudentIds || []).includes(s.id));
     }
     if (!user && student) {
@@ -598,7 +631,7 @@ async function startServer() {
     }
 
     if (!student && !user) {
-      return res.status(404).json({ error: 'No student account found with this admission number or email.' });
+      return res.status(404).json({ error: 'No account found with this admission number or email address.' });
     }
 
     if (student && (student.status === 'DEACTIVATED' || student.status === 'SUSPENDED')) {
@@ -607,96 +640,169 @@ async function startServer() {
       });
     }
 
-    const studentName = student ? `${student.firstName} ${student.lastName}` : user?.name || 'Student';
-    const parentPhone = student?.parentPhone || user?.phone;
-
-    if (!parentPhone) {
-      return res.status(400).json({ error: 'No parent phone number registered for this student. Contact school administration.' });
+    if (user && user.isActive === false) {
+      return res.status(403).json({ error: 'This account has been deactivated. Please contact the school administration.' });
     }
 
-    // Generate 6-digit numeric OTP
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
-    const expiresAt = Date.now() + 10 * 60 * 1000; // 10 minutes
+    if (user?.role === 'SUPER_ADMIN') {
+      return res.status(403).json({
+        error: 'Super Admin password resets are managed via your Render server environment variables (SUPER_ADMIN_PASSWORD) for security.',
+      });
+    }
 
-    passwordResetOtps.set(normalized, {
-      otp,
-      expiresAt,
+    const recipientName = student ? `${student.firstName} ${student.lastName}` : user?.name || 'User';
+    const recipientRole: UserRole = user?.role || 'STUDENT';
+    const targetEmail = (recipientRole === 'STUDENT' && isValidEmailAddress(student?.parentEmail)
+      ? student?.parentEmail
+      : user?.email || student?.parentEmail || '').trim().toLowerCase();
+    const targetPhone = (student && recipientRole === 'STUDENT' ? student.parentPhone : user?.phone) || student?.parentPhone;
+
+    const emailConfigured = isEmailGatewayConfigured();
+    const smsConfigured = isSmsGatewayConfigured();
+
+    if (!emailConfigured && !smsConfigured) {
+      return res.status(503).json({
+        error: 'Email OTP delivery is not configured on the server yet. Add SMTP_USER and SMTP_PASS (Gmail App Password) or RESEND_API_KEY in your Render environment variables.',
+      });
+    }
+
+    // Generate cryptographically secure 6-digit OTP
+    const otp = randomInt(100000, 1000000).toString();
+    let channel: 'email' | 'sms' = 'email';
+    let providerName = '';
+    let maskedDestination = '';
+
+    if (emailConfigured && isValidEmailAddress(targetEmail)) {
+      const emailResult = await sendOtpEmail(targetEmail, otp, recipientName);
+      if (!emailResult.sent) {
+        return res.status(emailResult.notConfigured ? 503 : 502).json({
+          error: emailResult.error || 'Unable to send OTP email right now. Please try again shortly.',
+        });
+      }
+      channel = 'email';
+      providerName = emailResult.provider || 'email';
+      maskedDestination = maskEmailAddress(targetEmail);
+    } else if (smsConfigured && targetPhone && targetPhone.replace(/\D/g, '').length >= 6) {
+      const smsResult = await sendOtpSms(targetPhone, otp, recipientName);
+      if (!smsResult.sent) {
+        return res.status(smsResult.notConfigured ? 503 : 502).json({
+          error: smsResult.error || 'Unable to send SMS OTP right now. Please try again shortly.',
+        });
+      }
+      channel = 'sms';
+      providerName = smsResult.provider || 'sms';
+      const cleanPhone = targetPhone.trim();
+      maskedDestination =
+        cleanPhone.length > 7
+          ? `${cleanPhone.slice(0, cleanPhone.length - 7)} ••• ${cleanPhone.slice(-4)}`
+          : cleanPhone;
+    } else {
+      return res.status(400).json({
+        error: 'No valid email address is registered for this account. Please ask your school administrator to add one.',
+      });
+    }
+
+    const indexKeys = Array.from(
+      new Set([
+        normalized,
+        ...(student?.admissionNo ? [student.admissionNo.toLowerCase()] : []),
+        ...(student?.parentEmail ? [student.parentEmail.toLowerCase()] : []),
+        ...(user?.email ? [user.email.toLowerCase()] : []),
+      ])
+    );
+
+    const existing = passwordResetOtps.get(normalized);
+    if (existing) clearOtpRecord(existing);
+
+    const record: PasswordResetOtp = {
+      otpHash: hashOtpCode(otp),
+      expiresAt: Date.now() + 10 * 60 * 1000,
+      attempts: 0,
       userId: user?.id || (student ? `usr-${student.id}` : ''),
-      studentName,
-      parentPhone,
-    });
+      studentName: recipientName,
+      parentPhone: targetPhone,
+      deliveryEmail: isValidEmailAddress(targetEmail) ? targetEmail : undefined,
+      role: recipientRole,
+      indexKeys,
+    };
 
-    // Also index by student's admissionNo and email so verify can match either
-    if (student?.admissionNo) {
-      passwordResetOtps.set(student.admissionNo.toLowerCase(), {
-        otp,
-        expiresAt,
-        userId: user?.id || `usr-${student.id}`,
-        studentName,
-        parentPhone,
-      });
-    }
-    if (user?.email) {
-      passwordResetOtps.set(user.email.toLowerCase(), {
-        otp,
-        expiresAt,
-        userId: user.id,
-        studentName,
-        parentPhone,
-      });
+    for (const key of indexKeys) {
+      passwordResetOtps.set(key, record);
     }
 
-    // Mask phone number for security
-    const cleanPhone = parentPhone.trim();
-    const maskedPhone =
-      cleanPhone.length > 7
-        ? cleanPhone.slice(0, cleanPhone.length - 7) + ' ••• ' + cleanPhone.slice(-4)
-        : cleanPhone;
-
-    addAuditLog(user?.email || rawId, 'STUDENT', 'OTP_REQUESTED', studentName, `Password reset OTP generated for parent phone ${maskedPhone}`, req.ip);
-
-    // In testing/dev environments, securely log OTP to server console stdout instead of leaking across the network
-    console.log(`[PCD Security OTP] Generated 6-digit OTP for student "${studentName}" (${rawId}): [${otp}] (expires in 10 minutes)`);
+    addAuditLog(
+      user?.email || rawId,
+      recipientRole,
+      'OTP_REQUESTED',
+      recipientName,
+      `Password reset OTP sent via ${channel} (${providerName}) to ${maskedDestination}`,
+      req.ip
+    );
+    await persistDatabase(db).catch(() => {});
 
     res.json({
       success: true,
-      studentName,
-      maskedPhone,
-      message: `A 6-digit verification code has been dispatched to parent phone (${maskedPhone}).`,
+      studentName: recipientName,
+      role: recipientRole,
+      channel,
+      maskedDestination,
+      maskedPhone: maskedDestination,
+      message: channel === 'email'
+        ? `A 6-digit verification code has been sent to ${maskedDestination}.`
+        : `A 6-digit verification code has been sent by SMS to ${maskedDestination}.`,
     });
   });
 
-  // Verify OTP and set new password
+  // Verify SMS OTP and set new password
   app.post('/api/auth/forgot-password/verify-otp', publicFormRateLimit, async (req, res) => {
-    const rawId = (req.body.identifier || req.body.email || '').trim();
-    const otp = (req.body.otp || '').trim();
-    const newPassword = typeof req.body.newPassword === 'string' ? req.body.newPassword.trim() : '';
+    const rawId = typeof (req.body?.identifier || req.body?.email) === 'string'
+      ? (req.body.identifier || req.body.email).trim()
+      : '';
+    const otp = typeof req.body?.otp === 'string' ? req.body.otp.trim() : '';
+    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword.trim() : '';
 
     if (!rawId || !otp || !newPassword) {
       return res.status(400).json({ error: 'Admission number/email, OTP code, and new password are required' });
-    }
-
-    if (newPassword.length < 6) {
-      return res.status(400).json({ error: 'New password must be at least 6 characters long' });
     }
 
     const normalized = rawId.toLowerCase();
     const record = passwordResetOtps.get(normalized);
 
     if (!record) {
-      return res.status(400).json({ error: 'No active OTP request found for this student. Please request a new code.' });
+      return res.status(400).json({ error: 'No active OTP request found. Please request a new SMS code.' });
     }
 
     if (Date.now() > record.expiresAt) {
-      passwordResetOtps.delete(normalized);
+      clearOtpRecord(record);
       return res.status(400).json({ error: 'OTP code has expired (valid for 10 minutes). Please request a new code.' });
     }
 
-    if (record.otp !== otp) {
-      return res.status(400).json({ error: 'Incorrect OTP code. Please enter the 6-digit code sent to parent phone.' });
+    if (record.attempts >= 5) {
+      clearOtpRecord(record);
+      return res.status(429).json({ error: 'Too many incorrect OTP attempts. Please request a new SMS code.' });
     }
 
-    // Find student and user
+    const minLength = record.role === 'STUDENT' ? 6 : 8;
+    if (newPassword.length < minLength) {
+      return res.status(400).json({ error: `New password must be at least ${minLength} characters long.` });
+    }
+
+    if (record.parentPhone && isPhoneNumberMatch(newPassword, record.parentPhone)) {
+      return res.status(400).json({ error: 'Your new password must be different from your registered phone number.' });
+    }
+
+    const submittedBuf = Buffer.from(hashOtpCode(otp), 'hex');
+    const expectedBuf = Buffer.from(record.otpHash, 'hex');
+    const isOtpValid = submittedBuf.length === expectedBuf.length && timingSafeEqual(submittedBuf, expectedBuf);
+    if (!isOtpValid) {
+      record.attempts += 1;
+      if (record.attempts >= 5) {
+        clearOtpRecord(record);
+        return res.status(429).json({ error: 'Too many incorrect OTP attempts. Please request a new SMS code.' });
+      }
+      return res.status(400).json({ error: 'Incorrect OTP code. Please enter the 6-digit code sent to your phone.' });
+    }
+
     let user = db.users.find(
       (u) => u.id === record.userId || u.email.toLowerCase() === normalized || (u.admissionNo && u.admissionNo.toLowerCase() === normalized)
     );
@@ -714,8 +820,10 @@ async function startServer() {
           role: 'STUDENT',
           phone: student.parentPhone,
           linkedStudentIds: [student.id],
-          isDemo: true,
+          isDemo: false,
           hasCustomPassword: true,
+          mustChangePassword: false,
+          tokenVersion: 0,
           createdAt: new Date().toISOString(),
         };
         db.users.push(user);
@@ -723,24 +831,31 @@ async function startServer() {
     }
 
     if (!user) {
-      return res.status(404).json({ error: 'Student user account not found.' });
+      return res.status(404).json({ error: 'Account not found.' });
     }
 
-    // Update password
+    const prevPassword = user.password;
+    const prevHasCustom = user.hasCustomPassword;
+    const prevMustChange = user.mustChangePassword;
+    const prevVersion = user.tokenVersion || 0;
+
     user.password = hashPassword(newPassword);
     user.hasCustomPassword = true;
     user.mustChangePassword = false;
-    user.tokenVersion = (user.tokenVersion || 0) + 1;
+    user.tokenVersion = prevVersion + 1;
 
-    addAuditLog(user.email, user.role, 'PASSWORD_RESET_SUCCESS', user.name, 'Password successfully reset via parent phone OTP', req.ip);
+    addAuditLog(user.email, user.role, 'PASSWORD_RESET_SUCCESS', user.name, 'Password successfully reset via SMS OTP', req.ip);
     try {
       await persistDatabase(db);
     } catch {
+      user.password = prevPassword;
+      user.hasCustomPassword = prevHasCustom;
+      user.mustChangePassword = prevMustChange;
+      user.tokenVersion = prevVersion;
       return res.status(503).json({ error: 'Database unavailable. Password reset could not be saved.' });
     }
 
-    // Clean up used OTP
-    passwordResetOtps.delete(normalized);
+    clearOtpRecord(record);
 
     res.json({
       success: true,

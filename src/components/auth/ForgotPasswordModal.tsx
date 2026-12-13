@@ -5,10 +5,10 @@ import {
   Phone,
   KeyRound,
   Lock,
+  Mail,
   ArrowRight,
   AlertCircle,
   CheckCircle2,
-  Sparkles,
   Eye,
   EyeOff,
   MessageSquare,
@@ -35,27 +35,33 @@ export const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({
   const [error, setError] = useState<string | null>(null);
 
   // OTP & Reset state
-  const [maskedPhone, setMaskedPhone] = useState('');
+  const [maskedDestination, setMaskedDestination] = useState('');
+  const [deliveryChannel, setDeliveryChannel] = useState<'email' | 'sms'>('email');
   const [studentName, setStudentName] = useState('');
+  const [accountRole, setAccountRole] = useState<string>('STUDENT');
   const [otpInput, setOtpInput] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
+  const minPasswordLength = accountRole === 'STUDENT' ? 6 : 8;
+
   if (!isOpen) return null;
 
-  const handleRequestOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleRequestOtp = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     setError(null);
     setLoading(true);
 
     try {
       const res = await ApiClient.requestPasswordResetOtp(identifier);
-      setMaskedPhone(res.maskedPhone);
+      setMaskedDestination(res.maskedDestination || res.maskedPhone);
+      setDeliveryChannel(res.channel || 'email');
       setStudentName(res.studentName);
+      setAccountRole(res.role || 'STUDENT');
       setStep('VERIFY_OTP');
     } catch (err: any) {
-      setError(err.message || 'Unable to request password reset code. Please verify your details.');
+      setError(err.message || 'Unable to send password reset code. Please verify your details.');
     } finally {
       setLoading(false);
     }
@@ -65,8 +71,8 @@ export const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({
     e.preventDefault();
     setError(null);
 
-    if (newPassword.length < 6) {
-      setError('Password must be at least 6 characters long.');
+    if (newPassword.length < minPasswordLength) {
+      setError(`Password must be at least ${minPasswordLength} characters long.`);
       return;
     }
 
@@ -105,14 +111,14 @@ export const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({
           </button>
           <div className="flex items-center gap-3">
             <SchoolLogo size="sm" showText={false} />
-            <div>
-              <h2 className="text-lg font-bold tracking-tight text-white">
-                Student Password Recovery
-              </h2>
-              <p className="text-xs text-emerald-200">
-                Peculiar College Doma • Parent Phone OTP Verification
-              </p>
-            </div>
+              <div>
+                <h2 className="text-lg font-bold tracking-tight text-white">
+                  Password Recovery (Email OTP)
+                </h2>
+                <p className="text-xs text-emerald-200">
+                  Peculiar College Doma • Secure Verification Code
+                </p>
+              </div>
           </div>
         </div>
 
@@ -129,17 +135,17 @@ export const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({
             <form onSubmit={handleRequestOtp} className="space-y-4">
               <div className="p-3.5 bg-emerald-50/80 rounded-xl border border-emerald-200 text-xs text-emerald-900 space-y-1">
                 <div className="flex items-center gap-1.5 font-bold text-emerald-950">
-                  <Phone className="w-4 h-4 text-emerald-700" />
-                  <span>Secure Parent Verification</span>
+                  <Mail className="w-4 h-4 text-emerald-700" />
+                  <span>Email OTP Verification</span>
                 </div>
                 <p className="text-slate-600 leading-relaxed">
-                  Enter your student admission number or school email. A 6-digit OTP code will be dispatched to your registered parent's phone number.
+                  Enter your registered email address or student admission number. A 6-digit OTP code will be sent directly to your email inbox (or parent&apos;s registered email for students).
                 </p>
               </div>
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">
-                  School Email or Student Admission Number
+                  Registered Email or Student Admission Number
                 </label>
                 <div className="relative">
                   <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
@@ -148,13 +154,10 @@ export const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({
                     required
                     value={identifier}
                     onChange={(e) => setIdentifier(e.target.value)}
-                    placeholder="e.g. PCD/2023/0084 or student@peculiarschools.edu.ng"
+                    placeholder="e.g. PCD/2026/0001 or staff@gmail.com"
                     className="w-full pl-9 pr-3 py-2.5 text-sm bg-slate-50 border border-slate-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-emerald-600 focus:bg-white transition-all font-mono sm:font-sans"
                   />
                 </div>
-                <p className="text-[11px] text-slate-500 mt-1">
-                  Example admission numbers: PCD/2023/0084, PCD/2022/0045, PCD/2024/0112
-                </p>
               </div>
 
               <button
@@ -163,10 +166,10 @@ export const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({
                 className="w-full py-2.5 px-4 bg-emerald-800 hover:bg-emerald-700 text-white font-bold text-sm rounded-lg shadow-sm transition-all flex items-center justify-center gap-2 disabled:opacity-60"
               >
                 {loading ? (
-                  <span>Locating student & sending OTP...</span>
+                  <span>Sending OTP code...</span>
                 ) : (
                   <>
-                    <span>Send OTP to Parent Phone</span>
+                    <span>Send OTP to Email</span>
                     <ArrowRight className="w-4 h-4" />
                   </>
                 )}
@@ -177,27 +180,45 @@ export const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({
           {/* STEP 2: Verify OTP & Enter New Password */}
           {step === 'VERIFY_OTP' && (
             <form onSubmit={handleVerifyOtpAndReset} className="space-y-4">
-              {/* Parent Phone Delivery Banner */}
+              {/* Delivery Banner */}
               <div className="p-3 bg-amber-50 rounded-xl border border-amber-200 text-xs text-amber-950 space-y-1">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <span className="font-bold flex items-center gap-1.5">
-                    <Phone className="w-3.5 h-3.5 text-amber-600" />
-                    <span>Parent Phone: {maskedPhone}</span>
+                    {deliveryChannel === 'sms' ? (
+                      <MessageSquare className="w-3.5 h-3.5 text-amber-600" />
+                    ) : (
+                      <Mail className="w-3.5 h-3.5 text-amber-600" />
+                    )}
+                    <span>
+                      {deliveryChannel === 'sms' ? 'SMS sent to:' : 'Email sent to:'} {maskedDestination}
+                    </span>
                   </span>
-                  <span className="bg-amber-200 text-amber-950 text-[10px] font-bold px-2 py-0.5 rounded-full">
+                  <span className="bg-amber-200 text-amber-950 text-[10px] font-bold px-2 py-0.5 rounded-full truncate max-w-[140px]">
                     {studentName}
                   </span>
                 </div>
                 <p className="text-slate-600 text-[11px]">
-                  Please request the 6-digit verification code from your parent and enter it below.
+                  {deliveryChannel === 'sms'
+                    ? 'Check your phone SMS inbox and enter the 6-digit code below. It expires in 10 minutes.'
+                    : 'Check your email inbox (and Spam/Junk folder) for the 6-digit code. It expires in 10 minutes.'}
                 </p>
               </div>
 
               {/* 6-Digit OTP Code Input */}
               <div>
-                <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">
-                  Enter 6-Digit OTP Code
-                </label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider">
+                    Enter 6-Digit OTP Code
+                  </label>
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => handleRequestOtp()}
+                    className="text-[11px] font-semibold text-emerald-700 hover:underline disabled:opacity-50"
+                  >
+                    Resend Code
+                  </button>
+                </div>
                 <input
                   type="text"
                   required
@@ -212,14 +233,14 @@ export const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({
               {/* New Password */}
               <div>
                 <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">
-                  New Password (minimum 6 characters)
+                  New Password (minimum {minPasswordLength} characters)
                 </label>
                 <div className="relative">
                   <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
                   <input
                     type={showPassword ? 'text' : 'password'}
                     required
-                    minLength={6}
+                    minLength={minPasswordLength}
                     value={newPassword}
                     onChange={(e) => setNewPassword(e.target.value)}
                     placeholder="Enter new private password"
@@ -245,7 +266,7 @@ export const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({
                   <input
                     type={showPassword ? 'text' : 'password'}
                     required
-                    minLength={6}
+                    minLength={minPasswordLength}
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
                     placeholder="Re-type new password"
@@ -289,17 +310,14 @@ export const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({
               <div>
                 <h3 className="text-lg font-bold text-slate-900">Password Reset Successful!</h3>
                 <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
-                  Your student password has been changed. You can now log in using your{' '}
-                  <span className="font-semibold text-slate-800">
-                    Admission Number ({identifier})
-                  </span>{' '}
-                  and your newly configured password.
+                  Your password has been updated. You can now log in using{' '}
+                  <span className="font-semibold text-slate-800">{identifier}</span> and your new password.
                 </p>
               </div>
 
               <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200 text-xs text-emerald-900 flex items-center justify-center gap-2">
                 <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
-                <span>Default parent phone password has now been updated.</span>
+                <span>Your previous password has been replaced securely.</span>
               </div>
 
               <button

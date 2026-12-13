@@ -393,94 +393,43 @@ export const ApiClient = {
   },
 
   /**
-   * Request password reset OTP sent to parent phone number
+   * Request password reset OTP sent via email (or SMS when configured)
    */
   async requestPasswordResetOtp(identifier: string): Promise<{
     success: boolean;
     studentName: string;
+    role?: string;
+    channel?: 'email' | 'sms';
+    maskedDestination?: string;
     maskedPhone: string;
     message: string;
   }> {
     const cleanId = identifier.trim().toLowerCase();
-    if (!cleanId) throw new Error('Please enter your school email or student admission number');
+    if (!cleanId) throw new Error('Please enter your registered email address or student admission number');
 
+    let res: Response;
     try {
-      const res = await fetch(apiUrl('/api/auth/forgot-password/request-otp'), {
+      res = await fetch(apiUrl('/api/auth/forgot-password/request-otp'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ identifier: cleanId }),
       });
-      const parsed = await parseResponseSafely(res);
-      if (parsed.ok && parsed.data?.success) {
-        return parsed.data;
-      }
-      if (parsed.data?.error) {
-        throw new Error(parsed.data.error);
-      }
-    } catch (netErr: any) {
-      if (netErr.message && !netErr.message.includes('JSON') && !netErr.message.includes('Failed to fetch') && !netErr.message.includes('404')) {
-        throw netErr;
-      }
+    } catch {
+      throw new Error('Unable to reach the school server to send your OTP. Please check your connection and try again.');
     }
 
-    // Client fallback for offline / edge
-    const students = this.getStudents();
-    const users = this.getUsers();
-
-    let student = students.find((s) => s.admissionNo.toLowerCase() === cleanId || s.id.toLowerCase() === cleanId);
-    let user = users.find((u) => u.email.toLowerCase() === cleanId || (u.admissionNo && u.admissionNo.toLowerCase() === cleanId));
-
-    if (!student && user) {
-      student = students.find((s) => (user?.linkedStudentIds || []).includes(s.id));
+    const parsed = await parseResponseSafely(res);
+    if (parsed.ok && parsed.data?.success) {
+      return parsed.data;
     }
-    if (!user && student) {
-      user = users.find((u) => (u.linkedStudentIds || []).includes(student?.id || '') && u.role === 'STUDENT');
+    if (parsed.data?.error) {
+      throw new Error(parsed.data.error);
     }
-
-    if (!student && !user) {
-      throw new Error('No student record found with this admission number or email.');
-    }
-
-    if (student && (student.status === 'DEACTIVATED' || student.status === 'SUSPENDED')) {
-      throw new Error(`Student account is currently ${student.status.toLowerCase()}. Password reset is disabled. Please contact the school administration.`);
-    }
-
-    const studentName = student ? `${student.firstName} ${student.lastName}` : user?.name || 'Student';
-    const parentPhone = student?.parentPhone || user?.phone;
-    if (!parentPhone) {
-      throw new Error('No registered parent phone number on file for this student.');
-    }
-
-    const cleanPhone = parentPhone.trim();
-    const maskedPhone =
-      cleanPhone.length > 7
-        ? cleanPhone.slice(0, cleanPhone.length - 7) + ' ••• ' + cleanPhone.slice(-4)
-        : cleanPhone;
-
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
-    const otps = getStorageItem<Record<string, { otp: string; expiresAt: number; studentName: string; parentPhone: string }>>(
-      STORAGE_KEYS.OTP,
-      {}
-    );
-    otps[cleanId] = { otp, expiresAt: Date.now() + 10 * 60 * 1000, studentName, parentPhone };
-    if (student?.admissionNo) {
-      otps[student.admissionNo.toLowerCase()] = { otp, expiresAt: Date.now() + 10 * 60 * 1000, studentName, parentPhone };
-    }
-    if (user?.email) {
-      otps[user.email.toLowerCase()] = { otp, expiresAt: Date.now() + 10 * 60 * 1000, studentName, parentPhone };
-    }
-    setStorageItem(STORAGE_KEYS.OTP, otps);
-
-    return {
-      success: true,
-      studentName,
-      maskedPhone,
-      message: `A 6-digit verification code has been dispatched to parent phone (${maskedPhone}).`,
-    };
+    throw new Error(parsed.error || 'Unable to send verification code right now.');
   },
 
   /**
-   * Verify OTP and set new password
+   * Verify SMS OTP and set new password on the server
    */
   async verifyPasswordResetOtp(identifier: string, otp: string, newPassword: string): Promise<{ success: boolean; message: string }> {
     const cleanId = identifier.trim().toLowerCase();
@@ -490,63 +439,26 @@ export const ApiClient = {
     if (!cleanId || !cleanOtp || !cleanPass) {
       throw new Error('Identifier, OTP code, and new password are required');
     }
-    if (cleanPass.length < 6) {
-      throw new Error('New password must be at least 6 characters long');
-    }
 
+    let res: Response;
     try {
-      const res = await fetch(apiUrl('/api/auth/forgot-password/verify-otp'), {
+      res = await fetch(apiUrl('/api/auth/forgot-password/verify-otp'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ identifier: cleanId, otp: cleanOtp, newPassword: cleanPass }),
       });
-      const parsed = await parseResponseSafely(res);
-      if (parsed.ok && parsed.data?.success) {
-        // Sync local storage passwords
-        const customPasswords = getStorageItem<Record<string, string>>(STORAGE_KEYS.PASSWORDS, {});
-        customPasswords[cleanId] = cleanPass;
-        setStorageItem(STORAGE_KEYS.PASSWORDS, customPasswords);
-        return parsed.data;
-      }
-      if (parsed.data?.error) {
-        throw new Error(parsed.data.error);
-      }
-    } catch (netErr: any) {
-      if (netErr.message && !netErr.message.includes('JSON') && !netErr.message.includes('Failed to fetch') && !netErr.message.includes('404')) {
-        throw netErr;
-      }
+    } catch {
+      throw new Error('Unable to reach the school server to verify your OTP. Please try again.');
     }
 
-    // Client fallback
-    const otps = getStorageItem<Record<string, { otp: string; expiresAt: number }>>(STORAGE_KEYS.OTP, {});
-    const record = otps[cleanId];
-    if (!record || record.otp !== cleanOtp) {
-      throw new Error('Incorrect OTP code. Please enter the 6-digit code sent to parent phone.');
+    const parsed = await parseResponseSafely(res);
+    if (parsed.ok && parsed.data?.success) {
+      return parsed.data;
     }
-    if (Date.now() > record.expiresAt) {
-      throw new Error('OTP code has expired. Please request a new code.');
+    if (parsed.data?.error) {
+      throw new Error(parsed.data.error);
     }
-
-    // Save custom password in local storage
-    const customPasswords = getStorageItem<Record<string, string>>(STORAGE_KEYS.PASSWORDS, {});
-    customPasswords[cleanId] = cleanPass;
-
-    const students = this.getStudents();
-    const student = students.find((s) => s.admissionNo.toLowerCase() === cleanId);
-    if (student) {
-      const studentEmail = `${student.firstName.toLowerCase()}${student.lastName.toLowerCase()}@peculiarschools.edu.ng`;
-      customPasswords[studentEmail] = cleanPass;
-      customPasswords[student.admissionNo.toLowerCase()] = cleanPass;
-    }
-
-    setStorageItem(STORAGE_KEYS.PASSWORDS, customPasswords);
-    delete otps[cleanId];
-    setStorageItem(STORAGE_KEYS.OTP, otps);
-
-    return {
-      success: true,
-      message: 'Password successfully updated! You can now sign in using your new password.',
-    };
+    throw new Error(parsed.error || 'Unable to verify OTP code right now.');
   },
 
   /**
